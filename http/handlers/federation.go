@@ -16,7 +16,7 @@ import (
 // a home's assertion endpoint and a remote's login endpoint with bearer
 // tokens / assertions in the request, never cookies.
 func FederationPaths(path string) bool {
-	return path == federationMetadataPath || path == "/v1/federation/assertions" || path == "/v1/federation/login" ||
+	return path == federationMetadataPath || path == "/v1/federation/assertions" || path == "/v1/federation/login" || movePaths(path) ||
 		path == "/v1/users/identities" || (strings.HasPrefix(path, "/v1/users/") && strings.HasSuffix(path, "/identity"))
 }
 
@@ -38,6 +38,7 @@ func (h *Handlers) registerFederation(mux *nethttp.ServeMux) {
 	mux.HandleFunc("POST /v1/federation/login", h.federationLogin)
 	mux.HandleFunc("GET /v1/users/{handle}/identity", h.userIdentity)
 	mux.HandleFunc("POST /v1/users/identities", h.userIdentities)
+	h.registerMoves(mux)
 
 	// The admin panel's Federation page (settings.manage) lists remote
 	// users too, so users.view or settings.manage may read them.

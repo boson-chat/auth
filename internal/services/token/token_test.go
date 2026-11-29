@@ -318,3 +318,33 @@ func TestFederationAssertion(t *testing.T) {
 		t.Fatal("no audience accepted")
 	}
 }
+
+func TestMoveBundle(t *testing.T) {
+	ctx := context.Background()
+	ts, ks, _ := setup(t)
+	u := &user.User{ID: "usr_1", Username: "alice"}
+	raw, exp, err := ts.MintMove(ctx, token.MoveBundle{User: u, Audience: "https://auth.new.example", Domain: "old.example",
+		TTL: 5 * time.Minute, Move: map[string]any{"version": 1, "kind": "transfer"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Until(exp); d < 4*time.Minute || d > 5*time.Minute {
+		t.Fatalf("exp in %v", d)
+	}
+	mc := verifyWithJWKS(t, ks.JWKS(ctx), raw, "https://auth.new.example")
+	mv, _ := mc["move"].(map[string]any)
+	if mc["sub"] != "usr_1" || mc["preferred_username"] != "alice" || mc["name"] != "alice" || mc["boson_domain"] != "old.example" ||
+		mc["jti"] == nil || mv["kind"] != "transfer" || mc["email"] != nil {
+		t.Fatalf("claims = %v", mc)
+	}
+	tok, _, _ := jwt.NewParser().ParseUnverified(raw, jwt.MapClaims{})
+	if tok.Header["typ"] != token.TypMove {
+		t.Fatalf("typ = %v", tok.Header["typ"])
+	}
+	if _, err := ts.VerifyAccess(ctx, raw); err == nil {
+		t.Fatal("bundle accepted as an access token")
+	}
+	if _, _, err := ts.MintMove(ctx, token.MoveBundle{User: u, Audience: "https://a.example", Domain: "old.example", TTL: time.Minute}); err == nil {
+		t.Fatal("no move claim accepted")
+	}
+}

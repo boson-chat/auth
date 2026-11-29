@@ -77,7 +77,10 @@ the bearer-token API from the browser (CORS `*`, no credentials; see
 | `GET /v1/web-origins` | – | `{origins: [string], own, directory, updated_at}`: the browser origins of Boson web clients this install's voice, video and files services accept in their `directory` origin mode: its own web client (`WEB_CLIENT_URL`) and the `web.url` of every verified server in the directory, rebuilt every 10 min ([web origins](docs/federation.md#web-origins)) |
 | `POST /v1/federation/assertions` | bearer | `{audience}` → `{assertion, expires_in}`: a signed assertion (`typ boson-fed+jwt`, 5 min) about the caller for another Boson server; CORS `*` ([details](docs/federation.md#home-post-v1federationassertions)) |
 | `POST /v1/federation/login` | – | `{assertion, cookie?}` → the `/v1/login` response plus `{federated: true, identity, handle}`: sign in a user of another Boson server; CORS `*` ([details](docs/federation.md#remote-post-v1federationlogin)) |
-| `GET /v1/users/{handle}/identity`, `POST /v1/users/identities` `{handles}` | – | whether handles are [federated accounts](docs/federation.md#identity-lookup) and whose: `{handle, federated, identity, home_domain}` (batch: `{identities: {handle: …}}`, ≤ 200); unknown = local; CORS `*`, rate-limited per IP |
+| `POST /v1/federation/move-requests` `{from}`, `GET …/move-requests/{id}`, `POST /v1/federation/moves/import` `{bundle}` | bearer | [account moves](docs/federation.md#account-moves) into this server: a move request (one-time ticket, 15 min), its state and validated data, an export file's import; CORS `*` |
+| `POST /v1/federation/moves/inbox` `{bundle}` | – | server to server: an old server's signed move bundle (`typ boson-move+jwt`, 5 min, single use) for a move request here → `{identity, move_id}`; rate-limited per IP |
+| `POST /v1/federation/moves` `{to, ticket, old_account, data}`, `POST /v1/federation/moves/export` `{to, data}`, `GET`/`PATCH`/`DELETE /v1/me/move` | bearer | [account moves](docs/federation.md#old-server) away from this server (sent only to trusted servers), export files, the "moved to" pointer and what happens to the old account (`keep` \| `pointer` \| `delete`) |
+| `GET /v1/users/{handle}/identity`, `POST /v1/users/identities` `{handles}` | – | whether handles are [federated accounts](docs/federation.md#identity-lookup) and whose, and where moved accounts went: `{handle, federated, identity, home_domain, moved_to}` (batch: `{identities: {handle: …}}`, ≤ 200); unknown = local; CORS `*`, rate-limited per IP |
 | `POST /v1/register` | – | `{username, email, password, invite_code?, return_to?}` → 201 `{user, email_verification_sent, email_verification_required}` (both `false` without a mail server; NickServ backend: registers a NickServ account and adds `verification: "nickserv_code"\|""`, `message`, or `403 registration_unavailable`; [details](docs/nickserv.md#sign-up)) |
 | `POST /v1/register/confirm` | – | `{username, password, code}` → 200: confirm a NickServ registration with the code the services emailed ([NickServ backend](docs/nickserv.md#sign-up)); `400 invalid_code`; `404` on the local backend |
 | `POST /v1/email/verify` | – | `{token, return_to?}` → `{user, redirect_to?}`: where the verify page sends the user next (see below) |
@@ -88,7 +91,7 @@ the bearer-token API from the browser (CORS `*`, no credentials; see
 | `POST /v1/password/forgot` | – | `{email}` → 202, identical whether or not the account exists; `409 email_not_configured` without a mail server |
 | `POST /v1/password/reset` | – | `{token, new_password}` → signs out every session |
 | `POST /v1/password/change` | bearer | `{current, new}` → signs out every *other* session |
-| `GET /v1/me` | bearer | `{user, session_id, roles: [{id, name, color, position}], permissions: [id], federation}` ([roles](docs/roles.md)); `federation` is `{identity, home_domain, issuer}` for a [federated account](docs/federation.md#federated-accounts), else `null` |
+| `GET /v1/me` | bearer | `{user, session_id, roles: [{id, name, color, position}], permissions: [id], federation}` ([roles](docs/roles.md)); `federation` is `{identity, home_domain, issuer}` for a [federated account](docs/federation.md#federated-accounts), else `null`; `moved` / `moved_from`: [account moves](docs/federation.md#account-moves) (`null` without) |
 | `PATCH /v1/me` | bearer | `{display_name}` → `{user}` |
 | `GET /v1/sessions` | bearer | `{sessions: [{id, auth_method, ip, user_agent, created_at, last_seen_at, expires_at, current}]}` |
 | `DELETE /v1/sessions/{id}` | bearer | revoke one of your sessions → 204 (other users' ids are 404) |
@@ -259,6 +262,8 @@ auth:
     directory_url: https://directory.boson.chat
     remote_upload_quota: 1GB        # "" = the account quota
     remote_voice: true
+    moves_in: true                  # accounts may be moved here from other servers
+    moves_out: true                 # accounts may be moved from here to other servers
   nickserv:                         # NickServ account backend only ([sign-up](docs/nickserv.md#sign-up))
     registration: true              # NICKSERV_REGISTRATION: Boson sign-up registers NickServ accounts
     signup_message: "Register on IRC: /msg NickServ REGISTER <password> <email>"   # NICKSERV_SIGNUP_MESSAGE (≤ 500 chars)
@@ -420,6 +425,8 @@ Keycloak, Okta and Entra ID.
 `415 unsupported_media_type`, `429 rate_limited` (with `Retry-After`).
 Federated login ([details](docs/federation.md#errors)): `403 federation_off|domain_not_trusted|domain_blocked|identity_banned|federated_account|remote_voice_disabled`,
 `401 bad_assertion|replayed`, `502 discovery_failed`, `409 federated_account` (password reset of a federated account), `409 settings_managed` (federation PATCH in file mode).
+Account moves ([details](docs/federation.md#move-errors)): `403 moves_off|account_moved`, `409 already_moved`, `404 not_moved`,
+`401 bad_bundle|bad_ticket|replayed`, `502 move_refused`, `429 too_many_move_requests`.
 NickServ backend ([details](docs/nickserv.md#sign-in)): `403 account_suspended|nickserv_refused|registration_unavailable`,
 `409 password_managed_by_nickserv|account_name_conflict|account_name_unsupported|account_reregistered`,
 `400 registration_rejected|invalid_code`, `429 account_locked` (with `Retry-After`), `503 accounts_unavailable`.

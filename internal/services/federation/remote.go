@@ -1,6 +1,7 @@
 package federation
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -43,6 +44,25 @@ type Discovery struct {
 	Accepts           string
 	// IRCHost is boson.json's irc.host ("" when absent).
 	IRCHost string
+	// Moves is the federation section's account moves block (nil: the
+	// server predates moves, or its block is invalid).
+	Moves *MovesInfo
+}
+
+// MovesInfo is a server's account moves block (federation.moves).
+type MovesInfo struct {
+	Version int  `json:"version"`
+	In      bool `json:"in"`
+	Out     bool `json:"out"`
+	// Where its users ask for a move in (bearer), where old servers send
+	// bundles (server to server), where its users upload export files
+	// (bearer); and, as an old server, where its users move away and
+	// export files (bearer).
+	RequestsEndpoint string `json:"requests_endpoint"`
+	Inbox            string `json:"inbox"`
+	ImportEndpoint   string `json:"import_endpoint"`
+	MoveEndpoint     string `json:"move_endpoint"`
+	ExportEndpoint   string `json:"export_endpoint"`
 }
 
 type cached[T any] struct {
@@ -202,12 +222,13 @@ func (r *remote) fetchDiscovery(ctx context.Context, domain string) (*Discovery,
 			Host string `json:"host"`
 		} `json:"irc"`
 		Federation *struct {
-			Version           int    `json:"version"`
-			Issuer            string `json:"issuer"`
-			JWKSURI           string `json:"jwks_uri"`
-			AssertionEndpoint string `json:"assertion_endpoint"`
-			LoginEndpoint     string `json:"login_endpoint"`
-			Accepts           string `json:"accepts"`
+			Version           int        `json:"version"`
+			Issuer            string     `json:"issuer"`
+			JWKSURI           string     `json:"jwks_uri"`
+			AssertionEndpoint string     `json:"assertion_endpoint"`
+			LoginEndpoint     string     `json:"login_endpoint"`
+			Accepts           string     `json:"accepts"`
+			Moves             *MovesInfo `json:"moves"`
 		} `json:"federation"`
 	}
 	u := "https://" + domain + "/.well-known/boson.json"
@@ -233,10 +254,69 @@ func (r *remote) fetchDiscovery(ctx context.Context, domain string) (*Discovery,
 	}
 	d := &Discovery{Domain: domain, Version: f.Version, Issuer: f.Issuer, JWKSURI: f.JWKSURI,
 		AssertionEndpoint: f.AssertionEndpoint, LoginEndpoint: f.LoginEndpoint, Accepts: f.Accepts}
+	if m := f.Moves; m != nil && m.Version == 1 && r.checkMoves(f.Issuer, m) == nil {
+		d.Moves = m
+	}
 	if doc.IRC != nil {
 		d.IRCHost = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(doc.IRC.Host), "."))
 	}
 	return d, nil
+}
+
+// checkMoves: every endpoint of a moves block is an https URL on the
+// issuer's origin (bundles only ever go to the issuer's own host).
+func (r *remote) checkMoves(issuer string, m *MovesInfo) error {
+	iss, err := url.Parse(issuer)
+	if err != nil {
+		return err
+	}
+	for _, e := range []string{m.RequestsEndpoint, m.Inbox, m.ImportEndpoint, m.MoveEndpoint, m.ExportEndpoint} {
+		if e == "" {
+			continue
+		}
+		if err := r.checkURL(e); err != nil {
+			return err
+		}
+		if u, err := url.Parse(e); err != nil || u.Scheme != iss.Scheme || u.Host != iss.Host {
+			return fmt.Errorf("moves endpoint %s is not on the issuer's origin", e)
+		}
+	}
+	return nil
+}
+
+// forget drops domain's cached discovery (a move retried after the other
+// server changed its settings sees the new ones).
+func (r *remote) forget(domain string) {
+	r.mu.Lock()
+	delete(r.disc, domain)
+	r.mu.Unlock()
+}
+
+// maxAnswerBytes bounds the answers postJSON reads.
+const maxAnswerBytes = 64 << 10
+
+// postJSON POSTs body to u and decodes the answer (any status) into v.
+func (r *remote) postJSON(ctx context.Context, u string, body, v any) (int, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(b))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "boson-auth-federation/1")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxAnswerBytes)).Decode(v); err != nil {
+		return resp.StatusCode, fmt.Errorf("POST %s: HTTP %d: %w", u, resp.StatusCode, err)
+	}
+	return resp.StatusCode, nil
 }
 
 // errUnknownKey: the JWKS (even freshly fetched) has no such kid.

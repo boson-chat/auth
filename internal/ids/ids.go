@@ -22,6 +22,7 @@ const (
 	TokenID      = "jti"
 	SSOCode      = "ssc"
 	WorkloadKey  = "wkey"
+	MoveImport   = "mvi"
 )
 
 // New returns prefix_ULID. ulid.Make is safe for concurrent use and

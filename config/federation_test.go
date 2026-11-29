@@ -57,12 +57,22 @@ func TestParseSize(t *testing.T) {
 	}
 }
 
+func TestMoveLimit(t *testing.T) {
+	if b, r := (FederationConfig{}).MoveLimit(); b != 10 || r != 2 {
+		t.Fatal(b, r)
+	}
+	if b, r := (FederationConfig{MoveBurst: 3, MovePerMinute: 1}).MoveLimit(); b != 3 || r != 1 {
+		t.Fatal(b, r)
+	}
+}
+
 func TestValidateFederation(t *testing.T) {
 	c, err := LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.FederationConfig.Mode != FederationDirectory || c.FederationConfig.DirectoryURL != DefaultDirectoryURL || !c.FederationConfig.RemoteVoice {
+	if c.FederationConfig.Mode != FederationDirectory || c.FederationConfig.DirectoryURL != DefaultDirectoryURL || !c.FederationConfig.RemoteVoice ||
+		!c.FederationConfig.MovesIn || !c.FederationConfig.MovesOut {
 		t.Fatalf("defaults: %+v", c.FederationConfig)
 	}
 	for name, mut := range map[string]func(*Config){
@@ -98,27 +108,33 @@ auth:
     directory_url: https://dir.example.org/
     remote_upload_quota: 1GB
     remote_voice: false
+    moves_in: false
+    moves_out: true
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ff := f.Federation
 	if *ff.Mode != "allowlist" || strings.Join(ff.Allow, ",") != "boson.chat,*.example.org" || !ff.BlockSet || len(ff.Block) != 0 ||
-		*ff.DirectoryURL != "https://dir.example.org" || *ff.RemoteUploadQuota != "1GB" || *ff.RemoteVoice {
+		*ff.DirectoryURL != "https://dir.example.org" || *ff.RemoteUploadQuota != "1GB" || *ff.RemoteVoice ||
+		*ff.MovesIn || !*ff.MovesOut {
 		t.Fatalf("%+v", ff)
 	}
-	if got := strings.Join(ff.Fields(), ","); got != "mode,allow,block,directory_url,remote_upload_quota,remote_voice" {
+	if got := strings.Join(ff.Fields(), ","); got != "mode,allow,block,directory_url,remote_upload_quota,remote_voice,moves_in,moves_out" {
 		t.Fatal(got)
 	}
-	c := Config{FederationConfig: FederationConfig{Mode: "open", Block: "x.org", RemoteVoice: true}}.WithFile(f)
-	if c.FederationConfig.Mode != "allowlist" || c.FederationConfig.Allow != "boson.chat,*.example.org" || c.FederationConfig.Block != "" || c.FederationConfig.RemoteVoice {
+	c := Config{FederationConfig: FederationConfig{Mode: "open", Block: "x.org", RemoteVoice: true, MovesIn: true}}.WithFile(f)
+	if c.FederationConfig.Mode != "allowlist" || c.FederationConfig.Allow != "boson.chat,*.example.org" || c.FederationConfig.Block != "" || c.FederationConfig.RemoteVoice ||
+		c.FederationConfig.MovesIn || !c.FederationConfig.MovesOut {
 		t.Fatalf("%+v", c.FederationConfig)
 	}
-	if m := f.Flatten(); m[KeyFederationMode] != "allowlist" || m[KeyFederationRemoteVoice] != false {
+	if m := f.Flatten(); m[KeyFederationMode] != "allowlist" || m[KeyFederationRemoteVoice] != false ||
+		m[KeyFederationMovesIn] != false || m[KeyFederationMovesOut] != true {
 		t.Fatalf("%v", m)
 	}
 	for _, bad := range []string{
 		"mode: sometimes", "allow: [not a domain]", "directory_url: http://x.org", "remote_upload_quota: lots", "remote_voice: maybe",
+		"moves_in: sometimes", "moves_out: 3",
 	} {
 		if _, err := loadFile(t, "version: 1\nauth:\n  federation:\n    "+bad+"\n"); err == nil || !strings.Contains(err.Error(), "line") {
 			t.Errorf("%q: %v", bad, err)

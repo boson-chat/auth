@@ -37,6 +37,10 @@ type Settings struct {
 	// ("1GB"; "" = the files service's account quota).
 	RemoteUploadQuota string `json:"remote_upload_quota"`
 	RemoteVoice       bool   `json:"remote_voice"`
+	// MovesIn: accounts of other Boson servers may be moved here;
+	// MovesOut: accounts here may be moved to other servers (move.go).
+	MovesIn  bool `json:"moves_in"`
+	MovesOut bool `json:"moves_out"`
 	// Sources per field: file | database | env | default.
 	Sources map[string]string `json:"sources"`
 	// Editable: PATCH /v1/admin/federation works (no stack config file).
@@ -72,14 +76,17 @@ const (
 	FieldDirectoryURL      = "directory_url"
 	FieldRemoteUploadQuota = "remote_upload_quota"
 	FieldRemoteVoice       = "remote_voice"
+	FieldMovesIn           = "moves_in"
+	FieldMovesOut          = "moves_out"
 )
 
-var patchFields = []string{FieldMode, FieldAllow, FieldBlock, FieldDirectoryURL, FieldRemoteUploadQuota, FieldRemoteVoice}
+var patchFields = []string{FieldMode, FieldAllow, FieldBlock, FieldDirectoryURL, FieldRemoteUploadQuota, FieldRemoteVoice,
+	FieldMovesIn, FieldMovesOut}
 
 var fieldEnv = map[string]string{
 	FieldMode: "FEDERATION_MODE", FieldAllow: "FEDERATION_ALLOW", FieldBlock: "FEDERATION_BLOCK",
 	FieldDirectoryURL: "FEDERATION_DIRECTORY_URL", FieldRemoteUploadQuota: "FEDERATION_REMOTE_UPLOAD_QUOTA",
-	FieldRemoteVoice: "FEDERATION_REMOTE_VOICE",
+	FieldRemoteVoice: "FEDERATION_REMOTE_VOICE", FieldMovesIn: "FEDERATION_MOVES_IN", FieldMovesOut: "FEDERATION_MOVES_OUT",
 }
 
 // ErrSettingsManaged: the stack config file manages the settings.
@@ -129,6 +136,7 @@ func (s *settingsStore) fromConfig(f config.FederationConfig) Settings {
 	out := Settings{
 		Mode: f.Mode, Allow: allow, Block: block, DirectoryURL: strings.TrimRight(strings.TrimSpace(f.DirectoryURL), "/"),
 		RemoteUploadQuota: strings.TrimSpace(f.RemoteUploadQuota), RemoteVoice: f.RemoteVoice,
+		MovesIn: f.MovesIn, MovesOut: f.MovesOut,
 		Issuer: s.env.TokenConfig.Issuer, Domain: s.env.FederationDomain(), RemoteRole: strings.TrimSpace(s.env.FederationConfig.RemoteRole),
 		Sources: map[string]string{},
 	}
@@ -185,6 +193,14 @@ func (s *settingsStore) effective(r *fedrepo.SettingsRow) Settings {
 	if r.RemoteVoice != nil {
 		out.RemoteVoice = *r.RemoteVoice
 		set(FieldRemoteVoice)
+	}
+	if r.MovesIn != nil {
+		out.MovesIn = *r.MovesIn
+		set(FieldMovesIn)
+	}
+	if r.MovesOut != nil {
+		out.MovesOut = *r.MovesOut
+		set(FieldMovesOut)
 	}
 	out.UpdatedAt, out.UpdatedBy = r.UpdatedAt, r.UpdatedBy
 	return s.finish(out)
@@ -251,7 +267,7 @@ func (s *settingsStore) store(v Settings) {
 }
 
 // Patch is PATCH /v1/admin/federation: any subset of mode, allow, block,
-// directory_url, remote_upload_quota and remote_voice. A JSON null resets
+// directory_url, remote_upload_quota, remote_voice, moves_in and moves_out. A JSON null resets
 // that field to its env default.
 type Patch map[string]json.RawMessage
 
@@ -348,18 +364,29 @@ func (s *settingsStore) apply(row *fedrepo.SettingsRow, p Patch) error {
 	if err := listField(FieldBlock, &row.Block); err != nil {
 		return err
 	}
-	if raw, ok := p[FieldRemoteVoice]; ok {
-		if isNull(raw) {
-			row.RemoteVoice = nil
-		} else {
-			var v bool
-			if err := json.Unmarshal(raw, &v); err != nil {
-				return badField(FieldRemoteVoice, "must be a boolean")
-			}
-			row.RemoteVoice = &v
+	boolField := func(name string, dst **bool) error {
+		raw, ok := p[name]
+		if !ok {
+			return nil
 		}
+		if isNull(raw) {
+			*dst = nil
+			return nil
+		}
+		var v bool
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return badField(name, "must be a boolean")
+		}
+		*dst = &v
+		return nil
 	}
-	return nil
+	if err := boolField(FieldRemoteVoice, &row.RemoteVoice); err != nil {
+		return err
+	}
+	if err := boolField(FieldMovesIn, &row.MovesIn); err != nil {
+		return err
+	}
+	return boolField(FieldMovesOut, &row.MovesOut)
 }
 
 // update applies p and returns the new settings.
@@ -413,5 +440,7 @@ func diffSettings(a, b Settings) (map[string]any, map[string]any) {
 	add(FieldDirectoryURL, a.DirectoryURL, b.DirectoryURL)
 	add(FieldRemoteUploadQuota, a.RemoteUploadQuota, b.RemoteUploadQuota)
 	add(FieldRemoteVoice, a.RemoteVoice, b.RemoteVoice)
+	add(FieldMovesIn, a.MovesIn, b.MovesIn)
+	add(FieldMovesOut, a.MovesOut, b.MovesOut)
 	return oldV, newV
 }

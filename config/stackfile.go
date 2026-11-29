@@ -38,6 +38,8 @@ import (
 //	    directory_url: https://directory.boson.chat
 //	    remote_upload_quota: 1GB    # "" = the account quota
 //	    remote_voice: true
+//	    moves_in: true              # accounts may be moved here from other servers
+//	    moves_out: true             # accounts may be moved from here to other servers
 //	  nickserv:                     # NickServ account backend only (docs/nickserv.md)
 //	    registration: true          # NICKSERV_REGISTRATION
 //	    signup_message: "Register on IRC: /msg NickServ REGISTER <password> <email>"  # NICKSERV_SIGNUP_MESSAGE
