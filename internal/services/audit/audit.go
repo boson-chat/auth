@@ -80,6 +80,22 @@ const (
 	EventFederationSessionsRevoked = "federation_domain_sessions_revoked"
 	EventFederationDomainBlocked   = "federation_domain_blocked"
 	EventFederationSettingsUpdated = "federation_settings_updated"
+	// Account moves (docs/federation.md#account-moves). New server: a move
+	// request (meta: from, move_id), a bundle taken (meta: from, kind,
+	// move_id) or refused (meta: reason, domain). Old server: the account
+	// moved (meta: moved_to, old_account), the other server refused it
+	// (meta: to, code, status), an export file (meta: to), the old-account
+	// choice changed (meta: old_account, was), the move undone (meta:
+	// moved_to), a moved account deleted (meta: user_id).
+	EventMoveRequested       = "account_move_requested"
+	EventMoveReceived        = "account_move_received"
+	EventMoveRefused         = "account_move_refused"
+	EventMovedOut            = "account_moved"
+	EventMoveFailed          = "account_move_failed"
+	EventMoveExported        = "account_move_exported"
+	EventMoveUpdated         = "account_move_updated"
+	EventMoveUndone          = "account_move_undone"
+	EventMovedAccountDeleted = "moved_account_deleted"
 )
 
 type AuditServiceImpl interface {

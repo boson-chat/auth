@@ -9,6 +9,7 @@ import (
 	"github.com/boson-chat/auth/config"
 	"github.com/boson-chat/auth/internal/apperr"
 	"github.com/boson-chat/auth/internal/services/account"
+	"github.com/boson-chat/auth/internal/services/federation"
 	"github.com/boson-chat/auth/internal/services/idp"
 	"github.com/boson-chat/auth/internal/services/keys"
 	"github.com/boson-chat/auth/internal/services/token"
@@ -526,6 +527,14 @@ func (h *Handlers) me(w nethttp.ResponseWriter, r *nethttp.Request) {
 			return
 		}
 		out["federation"] = toFederation(fa)
+		// moved: this account moved to another server (moved_to, …), null
+		// otherwise; moved_from: the account it was last moved here from.
+		moved, from, err := h.moveState(r)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		out["moved"], out["moved_from"] = moved, from
 	}
 	writeJSON(w, nethttp.StatusOK, out)
 }
@@ -539,6 +548,16 @@ func (h *Handlers) updateMe(w nethttp.ResponseWriter, r *nethttp.Request) {
 	if err := decode(w, r, &req); err != nil {
 		writeError(w, r, err)
 		return
+	}
+	if h.Federation != nil && req.DisplayName != nil {
+		// An account left as a pointer to its new server is read-only.
+		if ro, err := h.Federation.ReadOnly(r.Context(), principalFrom(r).UserID); err != nil {
+			writeError(w, r, err)
+			return
+		} else if ro {
+			writeError(w, r, federation.ErrAccountMoved.WithMessage("this account moved to another server, so its profile can't change here"))
+			return
+		}
 	}
 	u, err := h.Account.UpdateProfile(r.Context(), principalFrom(r).UserID, req.DisplayName)
 	if err != nil {

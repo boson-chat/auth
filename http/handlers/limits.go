@@ -47,6 +47,13 @@ const (
 	BucketFederationAssert = "federation_assert"
 	// BucketFederationLogin limits POST /v1/federation/login per client IP.
 	BucketFederationLogin = "federation_login"
+	// BucketFederationMove limits account moves per user: move requests,
+	// moves, exports and imports together (FEDERATION_MOVE_BURST /
+	// _PER_MINUTE).
+	BucketFederationMove = "federation_move"
+	// BucketFederationMoveInbox limits POST /v1/federation/moves/inbox per
+	// client IP (the old servers).
+	BucketFederationMoveInbox = "federation_move_inbox"
 )
 
 // Test emails per admin: a burst of 5, then one every 6 minutes.
@@ -111,6 +118,8 @@ func NewLimits(cfg config.RateLimitConfig, m *metrics.Metrics) *Limits {
 	l.buckets[BucketEmailPreview] = bucketPair{account: ratelimit.New(emailPreviewBurst, emailPreviewPerMinute)}
 	l.buckets[BucketFederationLogin] = bucketPair{ip: ratelimit.New(cfg.IPBurst, cfg.IPPerMinute)}
 	l.buckets[BucketFederationAssert] = bucketPair{account: ratelimit.New(10, 10)}
+	l.buckets[BucketFederationMove] = bucketPair{account: ratelimit.New(10, 2)}
+	l.buckets[BucketFederationMoveInbox] = bucketPair{ip: ratelimit.New(cfg.IPBurst, cfg.IPPerMinute)}
 	return l
 }
 

@@ -15,7 +15,7 @@ accounts are local records too (see [NickServ](#nickserv-backend)).
 - [Flow](#flow) · [Discovery (boson.json)](#discovery-bosonjson) · [Home: assertions](#home-post-v1federationassertions)
 - [Remote: login](#remote-post-v1federationlogin) · [Trust policy](#trust-policy) · [Federated accounts](#federated-accounts)
 - [Admin API](#admin-api) · [Domain blocks](#domain-blocks) · [Configuration](#configuration) · [IRC, voice, files](#irc-voice-and-files)
-- [What the stack needs](#what-the-stack-needs) · [Errors](#errors)
+- [Account moves](#account-moves) · [What the stack needs](#what-the-stack-needs) · [Errors](#errors)
 
 ## Flow
 
@@ -48,7 +48,15 @@ Every install serves `https://<domain>/.well-known/boson.json` (the stack's
   "jwks_uri": "https://auth.boson.chat/.well-known/jwks.json",
   "assertion_endpoint": "https://auth.boson.chat/v1/federation/assertions",
   "login_endpoint": "https://auth.boson.chat/v1/federation/login",
-  "accepts": "directory"
+  "accepts": "directory",
+  "moves": {
+    "version": 1, "in": true, "out": true,
+    "requests_endpoint": "https://auth.boson.chat/v1/federation/move-requests",
+    "inbox": "https://auth.boson.chat/v1/federation/moves/inbox",
+    "import_endpoint": "https://auth.boson.chat/v1/federation/moves/import",
+    "move_endpoint": "https://auth.boson.chat/v1/federation/moves",
+    "export_endpoint": "https://auth.boson.chat/v1/federation/moves/export"
+  }
 }
 ```
 
@@ -56,7 +64,11 @@ Every install serves `https://<domain>/.well-known/boson.json` (the stack's
 built from `PUBLIC_URL`. `accepts` is the live `mode` setting (`off`,
 `allowlist`, `directory`, `open`), so it changes when an admin changes it.
 With `accepts: "off"` the server neither issues nor accepts assertions, and
-remotes refuse assertions from a home that says `off`.
+remotes refuse assertions from a home that says `off`. `moves` is
+[account moves](#account-moves): `in` / `out` are the `moves_in` /
+`moves_out` settings (both `false` while `accepts` is `off`). Servers that
+predate moves have no `moves`; every `moves` endpoint must be on the
+issuer's origin, or the block is ignored.
 
 `boson_domain` in assertions is `FEDERATION_DOMAIN` (default: the issuer's
 host without a leading `auth.`, so `https://auth.boson.chat` → `boson.chat`).
@@ -254,16 +266,18 @@ Other users' home domains aren't on the IRC wire (account-tag and WHOIS
 carry only the local handle), so apps ask auth. Public, no auth, CORS `*`,
 rate-limited per client IP (`RATE_LIMIT_PUBLIC_*`):
 
-- `GET /v1/users/{handle}/identity` → `{"handle": "alice-bosonchat", "federated": true, "identity": "alice@boson.chat", "home_domain": "boson.chat"}`
+- `GET /v1/users/{handle}/identity` → `{"handle": "alice-bosonchat", "federated": true, "identity": "alice@boson.chat", "home_domain": "boson.chat", "moved_to": null}`
   (`Cache-Control: public, max-age=60`)
 - `POST /v1/users/identities` `{"handles": ["alice-bosonchat", "carol"]}` (at most 200)
   → `{"identities": {"alice-bosonchat": {…}, "carol": {"handle": "carol", "federated": false, "identity": null, "home_domain": null}}}`;
   keys are the handles as sent (duplicates once); more than 200 → `400 invalid_request`.
 
 Handles match case-insensitively (RFC 1459 fold); `handle` echoes the
-request. Only these four fields are exposed (no ids, emails or times), and
+request. Only these five fields are exposed (no ids, emails or times), and
 local accounts and unknown handles give the same `federated: false`
-answer, so the lookup doesn't reveal whether a handle exists.
+answer, so the lookup doesn't reveal whether a handle exists. `moved_to`
+is `"bob@boson.chat"` for an account that [moved away](#account-moves)
+(the pointer its user published by moving), `null` otherwise.
 
 ## Admin API
 
@@ -274,7 +288,7 @@ against the database on every request. The admin panel's Federation page
 | Method & path | Permission | |
 |---|---|---|
 | `GET /v1/admin/federation` | `admin.panel` \| `settings.manage` | [Settings](#settings) |
-| `PATCH /v1/admin/federation` | `settings.manage` | any subset of `mode`, `allow`, `block`, `directory_url`, `remote_upload_quota`, `remote_voice` → Settings; `null` resets a field to its env value; `409 settings_managed` while the stack config file is in use; `400 invalid_request` with `field` for bad values or read-only / unknown fields; audit `federation_settings_updated` (`meta.old` / `meta.new`, changed fields only) |
+| `PATCH /v1/admin/federation` | `settings.manage` | any subset of `mode`, `allow`, `block`, `directory_url`, `remote_upload_quota`, `remote_voice`, `moves_in`, `moves_out` → Settings; `null` resets a field to its env value; `409 settings_managed` while the stack config file is in use; `400 invalid_request` with `field` for bad values or read-only / unknown fields; audit `federation_settings_updated` (`meta.old` / `meta.new`, changed fields only) |
 | `GET /v1/admin/federation/users?q=&domain=&cursor=&limit=` | `users.view` \| `settings.manage` | remote users, most recently seen first → `{users: [RemoteUser], next_cursor: string\|null, total}`; `q` matches handle, home username, home domain or display name (substring, case-insensitive); `domain` an exact home domain; `limit` 1–200 (50); `cursor` is the previous page's `next_cursor` (opaque) |
 | `GET /v1/admin/federation/users/{id}` | `users.view` \| `settings.manage` | RemoteUser; `404` for a local user |
 | `POST /v1/admin/federation/users/{id}/ban` | `users.moderate` \| `users.manage` | `{reason?}` (≤ 500 chars) → RemoteUser: bans the identity (iss, sub); it can't sign in again, its sessions end, and its local account is disabled so IRC drops it (removed-accounts feed); audit `federation_identity_banned` (`meta: identity, reason, sessions_revoked`) |
@@ -346,9 +360,9 @@ re-applying is free.
 
 ```json
 {"mode": "directory", "allow": [], "block": [], "directory_url": "https://directory.boson.chat",
- "remote_upload_quota": "", "remote_voice": true,
+ "remote_upload_quota": "", "remote_voice": true, "moves_in": true, "moves_out": true,
  "sources": {"mode": "default", "allow": "default", "block": "env", "directory_url": "default",
-             "remote_upload_quota": "file", "remote_voice": "database"},
+             "remote_upload_quota": "file", "remote_voice": "database", "moves_in": "default", "moves_out": "default"},
  "editable": true, "issuer": "https://auth.boson.chat", "domain": "boson.chat",
  "remote_users": 12, "remote_role": "Remote", "updated_at": null, "updated_by": null}
 ```
@@ -360,6 +374,7 @@ re-applying is free.
 | `directory_url` | https URL (trailing `/` dropped) |
 | `remote_upload_quota` | remote users' upload quota per rolling window, a size like `1GB` / `500MB` / `2GiB`; `""` = the files service's account quota |
 | `remote_voice` | remote users may get voice (and video) tokens; `false` → `POST /v1/voice/token` and call tokens answer `403 remote_voice_disabled` |
+| `moves_in`, `moves_out` | accounts of other servers may be [moved here](#account-moves) / this server's accounts may move away (`403 moves_off` otherwise) |
 | `sources` | per field: `file` (stack config file), `database` (PATCH), `env` (`FEDERATION_*` set), `default` |
 | `editable` | PATCH works: no stack config file |
 | `issuer`, `domain`, `remote_users`, `remote_role` | read-only: `ISSUER`, `FEDERATION_DOMAIN`, the number of federated accounts, `FEDERATION_REMOTE_ROLE` |
@@ -378,6 +393,8 @@ auth:
     directory_url: https://directory.boson.chat   # FEDERATION_DIRECTORY_URL
     remote_upload_quota: 1GB   # FEDERATION_REMOTE_UPLOAD_QUOTA ("" = account quota)
     remote_voice: true         # FEDERATION_REMOTE_VOICE
+    moves_in: true             # FEDERATION_MOVES_IN
+    moves_out: true            # FEDERATION_MOVES_OUT
 ```
 
 Invalid values are reported with their line and column (the file then
@@ -405,6 +422,8 @@ are never guests, so `guest_access` / `guest_voice` don't apply to them.
 | `FEDERATION_HTTP_TIMEOUT` | `10s` | discovery, JWKS and directory requests |
 | `FEDERATION_ALLOW_HTTP` | `false` | dev only: http URLs and private addresses for those requests |
 | `FEDERATION_ASSERT_BURST` / `FEDERATION_ASSERT_PER_MINUTE` | `10` / `10` | assertions per user |
+| `FEDERATION_MOVES_IN` / `FEDERATION_MOVES_OUT` | `true` / `true` | [account moves](#account-moves) in and out |
+| `FEDERATION_MOVE_BURST` / `FEDERATION_MOVE_PER_MINUTE` | `10` / `2` | move requests, moves, exports and imports per user |
 | `FILES_INTERNAL_URL` | – | the files service's internal API, e.g. `http://files:3001` (for the remote upload quota) |
 | `FILES_INTERNAL_TOKEN` | – | its `INTERNAL_TOKEN` |
 
@@ -448,6 +467,197 @@ Failures are logged and retried at the next sign-in; they never block the
 sign-in. Without `FILES_INTERNAL_URL` / `FILES_INTERNAL_TOKEN` nothing is
 pushed and remote users get the account default.
 
+## Account moves
+
+A user brings their account from one Boson server (the **old** server,
+`ircforever.org`) to another (the **new** one, `boson.chat`), like a
+Mastodon account move. It is built on federated login: the same discovery
+(boson.json `federation`), keys (JWKS, `iss`), trust policy (`mode`,
+`allow`, `block`, the directory) and replay cache. Nothing else needs to be
+set up between the servers.
+
+**What moves:** the profile (display name, avatar), the app's synced
+settings, the saved server list (with the channels joined there) and the
+networks the user added by hand. **What doesn't:** chat history, passwords
+(the new account keeps its own sign-in), keys and secrets (NickServ
+passwords, the bouncer profile), and the old server's IRC: registered
+nicks and channel ownership stay on the old server's Ergo.
+
+The user has an account on both servers (signing up on the new one is the
+usual sign-up). Owning both is proven without any password crossing: the
+new server issues a one-time **ticket** to its signed-in user, and the old
+server signs a bundle only for its own signed-in user.
+
+```
+app ──(new token)──▶ new  POST /v1/federation/move-requests {from: "ircforever.org"}
+app ◀── {move: {id, status: "pending"}, ticket, expires_in: 900}
+        (the app signs in to the old server if needed and asks: "Send your
+         profile, settings and networks to boson.chat?")
+app ──(old token)──▶ old  POST /v1/federation/moves {to: "boson.chat", ticket, old_account, data}
+          old → https://boson.chat/.well-known/boson.json        (federation.moves, trust policy)
+          old ──▶ new  POST <moves.inbox> {bundle}                (signed, aud = new issuer, 5 min, single use)
+                  new → https://ircforever.org/.well-known/boson.json, <jwks_uri>, directory
+          old ◀── {identity: "bob@boson.chat", move_id}
+app ◀── {moved: {moved_to: "bob@boson.chat", old_account: "pointer", …}}
+app ──(new token)──▶ new  GET /v1/federation/move-requests/{id}  → {status: "completed", data}
+        (the app applies data to the new account: servers, settings, networks, avatar)
+```
+
+Auth on the old server doesn't keep the settings, servers or networks (the
+Boson API and the app do), so the user's app collects them from its old
+account (`GET /me`, `GET /me/session` on the old server's API, and the
+networks it added) and passes them as `data`; auth validates them, signs
+them into the bundle, and the new server validates them again. The new
+server's auth sets the display name itself; the app writes the rest to the
+new server's API.
+
+### The bundle
+
+A JWT signed with the old server's signing keys (EdDSA, `kid` in its
+JWKS), header `typ: "boson-move+jwt"` (so it is never an assertion or an
+access token):
+
+| claim | |
+|---|---|
+| `iss`, `sub`, `boson_domain`, `preferred_username`, `name` | as in an assertion: who is moving (`alice@ircforever.org`) |
+| `aud` | the new server's issuer (from its boson.json), exactly |
+| `iat`, `exp` | transfer: `exp - iat` = 300 s; file: 24 h |
+| `jti` | random, single use |
+| `move` | `{"version": 1, "kind": "transfer" \| "file", "ticket"?: "bmt_…", "old_account"?: "pointer", "data": {…}}` |
+
+`ticket` is in transfers only. `data` (at most 256 KB; unknown fields are
+dropped):
+
+```json
+{"profile": {"display_name": "Alice", "avatar_url": "https://cdn.ircforever.org/a.webp"},
+ "settings": {"updated_at": 1764370000000, "values": {"boson:notifications:v1": "{\"sound\":false}"}},
+ "servers": {"active_server_id": "srv_1", "servers": [
+   {"id": "srv_1", "name": "ircforever", "hostname": "irc.ircforever.org", "port": 6697, "tls": true,
+    "channels": ["#lobby", "#dev"], "active_channel": "#dev", "channel_order": ["#dev", "#lobby"]}]},
+ "networks": [{"name": "Home IRCd", "hostname": "192.168.1.5", "port": 6697, "tls": true, "tls_insecure": true}]}
+```
+
+| field | checked |
+|---|---|
+| `profile.display_name` | like `PATCH /v1/me` (≤ 64 characters, no control characters); dropped if not |
+| `profile.avatar_url` | an https URL without credentials (≤ 2048); dropped if not |
+| `settings.values` | ≤ 32 entries; keys are app storage keys (`boson:<name>[:<name>…]:v<n>`), values JSON of ≤ 32 KB |
+| `servers.servers` | ≤ 200, by `id` (≤ 128, no spaces); `name` ≤ 100; `hostname` a DNS name or IP; `port` 1–65535; ≤ 500 `channels` (`#&+!` names, no spaces, commas or control characters, de-duplicated case-insensitively); `active_channel` / `active_server_id` dropped unless listed |
+| `networks` | ≤ 100, by `hostname:port`; same checks; `tls_insecure` only with `tls` |
+
+A bad value is `400 invalid_request` with `field` (`data.servers.servers[0].hostname`).
+
+### New server
+
+**`POST /v1/federation/move-requests`** (bearer; per user
+`FEDERATION_MOVE_*`) `{"from": "ircforever.org"}` → `201`:
+
+```json
+{"move": {"id": "mvi_…", "kind": "transfer", "status": "pending", "from": "ircforever.org", "identity": null,
+          "data": null, "created_at": "…", "expires_at": "…", "completed_at": null},
+ "ticket": "bmt_…", "expires_in": 900, "audience": "https://auth.boson.chat",
+ "source": {"domain": "ircforever.org", "issuer": "https://auth.ircforever.org",
+            "move_endpoint": "https://auth.ircforever.org/v1/federation/moves", "export_endpoint": "…"}}
+```
+
+Refused: `403 federation_off` / `moves_off` (here, or the old server has
+`moves.out` false), `403 federated_account` (moves go into accounts of
+this server only), `400 invalid_request` (`field: from`; or it is this
+server), `403 domain_blocked`, `403 domain_not_trusted` (the
+[trust policy](#trust-policy), as for a sign-in from that domain),
+`502 discovery_failed`, `429 too_many_move_requests` (5 open per user).
+The ticket is shown once (stored as a SHA-256), lasts 15 minutes and is
+used once; it only travels in request bodies, never in URLs.
+
+**`GET /v1/federation/move-requests/{id}`** (bearer, the user's own) →
+the move: `status` `pending` | `completed` | `expired`, `identity`
+(`alice@ircforever.org`) and the validated `data` once completed. `404`
+for anyone else's.
+
+**`POST /v1/federation/moves/inbox`** (public, server to server; per IP
+`RATE_LIMIT_IP_*`) `{"bundle": "<JWT>"}` → `200 {"identity": "bob@boson.chat", "move_id": "mvi_…"}`.
+The new server checks the bundle like an assertion ([login](#remote-post-v1federationlogin)
+steps 1–4): `typ`, `boson_domain` / `iss` (not its own), block list and
+allowlist, discovery (`issuer` matches, `accepts` not `off`), the
+signature, `aud` == its issuer, lifetime (`kind: transfer`, ≤ 5 min),
+claims, `jti` unseen (the replay cache, its own namespace), the directory
+(directory mode), banned identities; then `data`. Then the ticket: a
+pending, unexpired request whose `from` is the bundle's `boson_domain`, for
+an enabled account. It completes the request, stores `data`, sets the
+display name, and audits `account_move_received`. Refusals are audited as
+`account_move_refused` (`meta.reason`, `meta.domain`).
+
+**`POST /v1/federation/moves/import`** (bearer) `{"bundle": "<JWT>"}` (an
+export file's) → the move (`kind: "file"`, `completed`). The same checks
+with `kind: file` (≤ 24 h) and **without** the allowlist and directory
+checks: the servers don't need to trust each other; the old server's
+signature, the block list and bans still apply.
+
+`GET /v1/me` has `"moved_from": "alice@ircforever.org"` (the newest
+completed move into the account; `null` without one).
+
+### Old server
+
+**`POST /v1/federation/moves`** (bearer; per user) `{"to": "boson.chat",
+"ticket": "bmt_…", "old_account": "pointer", "data": {…}}` → `200 {"moved": Move}`.
+Only for an enabled, local (not federated) account that hasn't moved.
+The old server reads `https://<to>/.well-known/boson.json` (not cached
+from before), needs `moves.in` and an `inbox` on the issuer's origin, and
+sends **only to servers it trusts**: the same block list, allowlist and
+directory check as for accepting sign-ins from that domain (`mode: open`:
+any valid discovery). It signs the bundle (`aud` = that issuer) and POSTs
+it to the inbox (the same outgoing client as discovery: https, no private
+addresses, timeout). When the new server answers `200` with an identity
+on `to`, the account is marked moved (audit `account_moved`); otherwise
+nothing changes and the answer is `502 move_refused` ("boson.chat refused
+the move: …"; audit `account_move_failed`).
+
+**`POST /v1/federation/moves/export`** (bearer) `{"to": "boson.chat", "data": {…}}`
+→ an export file the app saves as `<user>@<domain>.boson-move.json`:
+
+```json
+{"format": "boson-move", "version": 1, "from": "alice@ircforever.org", "to": "boson.chat",
+ "audience": "https://auth.boson.chat", "expires_at": "…", "bundle": "<JWT>"}
+```
+
+`to` must publish `moves.in` (no trust check). Exporting doesn't mark the
+account: the old server never learns whether the file was used.
+
+**Move** (`GET /v1/me` `moved`, `GET /v1/me/move` → `{moved, moved_from}`):
+
+```json
+{"moved_to": "bob@boson.chat", "domain": "boson.chat", "issuer": "https://auth.boson.chat",
+ "old_account": "pointer", "moved_at": "…", "delete_after": null}
+```
+
+`old_account` is the user's choice for the old account, changed with
+`PATCH /v1/me/move {"old_account": …}`:
+
+| | |
+|---|---|
+| `pointer` (default) | the account stays as a read-only pointer: it can still sign in (to see where it went, or change this), but its profile can't change (`PATCH /v1/me` → `403 account_moved`) and it can't sign in to other servers (assertions → `403 account_moved`) |
+| `keep` | the account stays as it is; the pointer is still shown |
+| `delete` | a pointer until `delete_after` (30 days after choosing it), then the account is deleted (sessions, roles and all; IRC gets a `deleted` entry on the removed-accounts feed, so nicks and channels registered to it are released) |
+
+`DELETE /v1/me/move` → `204` removes the pointer (the new server keeps
+what it received). The identity lookup shows `moved_to` while the pointer
+exists. IRC isn't changed by `pointer`: Ergo has no read-only accounts,
+and the nicks and channels stay registered to the old account.
+
+### Move errors
+
+| status | code | when |
+|---|---|---|
+| 403 | `moves_off` | moves in (or out) are off here, or on the other server |
+| 409 | `already_moved` | the account already moved (undo first) |
+| 403 | `account_moved` | a pointer account can't do that |
+| 404 | `not_moved` | `PATCH` / `DELETE /v1/me/move` without a move |
+| 401 | `bad_bundle` | as `bad_assertion`, for bundles (also: wrong `kind`, invalid `data`) |
+| 401 | `bad_ticket` | unknown, used or expired move request, or for another source domain |
+| 401 | `replayed` | the bundle was used before |
+| 502 | `move_refused` | the new server refused or couldn't be reached (old server side) |
+| 429 | `too_many_move_requests` | 5 open move requests |
+
 ## What the stack needs
 
 - **wellknown** (`images/wellknown/serve.sh`): add a `federation` section
@@ -466,7 +676,9 @@ pushed and remote users get the account default.
   quota `FILES_INTERNAL_URL: http://files:3001` plus
   `FILES_INTERNAL_TOKEN: ${FILES_INTERNAL_TOKEN:-}` (the token the files
   service already has as `INTERNAL_TOKEN`).
-- **Traefik**: nothing new; the endpoints are on the auth host.
+- **Traefik**: nothing new; the endpoints are on the auth host. Account
+  moves need nothing either: the `moves` block travels inside the
+  federation section the wellknown service already copies.
 - **Ergo**: nothing; keep `IRC_OAUTHBEARER` on. The boson-ergo helper's
   removed-accounts handling (disconnect on `disabled`, patched Ergo's
   `POST /v1/account_disconnect`) covers bans and domain blocks alike; it
@@ -498,6 +710,7 @@ targets Ergo networks, where Boson owns the account names.
 | 403 | `account_disabled` | the federated account is disabled here |
 | 403 | `federated_account` | a federated account asked for an assertion |
 | 403 | `remote_voice_disabled` | voice is off for remote users |
+| | | account moves: see [move errors](#move-errors) |
 | 429 | `rate_limited` | |
 
 Refused sign-ins are audited as `federation_login_failed` with

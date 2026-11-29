@@ -14,6 +14,7 @@ import (
 	"github.com/boson-chat/auth/http/handlers"
 	"github.com/boson-chat/auth/http/middleware"
 	"github.com/boson-chat/auth/internal/db"
+	"github.com/boson-chat/auth/internal/db/repositories/accountmove"
 	"github.com/boson-chat/auth/internal/db/repositories/accountremoval"
 	"github.com/boson-chat/auth/internal/db/repositories/audit"
 	"github.com/boson-chat/auth/internal/db/repositories/credential"
@@ -178,6 +179,7 @@ func Build(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 	removalRepo := accountremoval.NewAccountRemovalRepository(database)
 	roleChannelRepo := rolechannel.NewRoleChannelRepository(database)
 	fedRepo := fedrepo.NewFederationRepository(database)
+	moveRepo := accountmove.NewAccountMoveRepository(database)
 
 	// 3. Services
 	auditService := auditsvc.NewAuditService(auditRepo)
@@ -273,7 +275,7 @@ func Build(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		NickServ: nickServService, Federated: fedRepo.IsFederated,
 	})
 	federationService := federation.NewFederationService(federation.Deps{
-		Repo: fedRepo, Users: userRepo, Roles: roleRepo, Tx: database, Sessions: sessionService, Tokens: tokenService,
+		Repo: fedRepo, Moves: moveRepo, Users: userRepo, Roles: roleRepo, Tx: database, Sessions: sessionService, Tokens: tokenService,
 		Audit: auditService, Metrics: m, Config: cfg, HTTPClient: opts.FederationHTTPClient,
 		FilesClient: opts.FilesHTTPClient, Now: opts.Now,
 	})
@@ -364,6 +366,8 @@ func Build(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 	limits := handlers.NewLimits(cfg.RateLimitConfig, m)
 	assertBurst, assertRate := cfg.FederationConfig.AssertLimit()
 	limits.SetAccountLimit(handlers.BucketFederationAssert, assertBurst, assertRate)
+	moveBurst, moveRate := cfg.FederationConfig.MoveLimit()
+	limits.SetAccountLimit(handlers.BucketFederationMove, moveBurst, moveRate)
 	var bridgeHandler handlers.BridgeService
 	if bridgeService != nil {
 		bridgeHandler = bridgeService

@@ -1012,13 +1012,13 @@ func TestFederationIdentityLookup(t *testing.T) {
 	r := f.remote.api("GET", "/v1/users/Alice/identity", nil)
 	f.remote.expect(r, 200, "")
 	if r.str("handle") != "Alice" || r.body["federated"] != true || r.str("identity") != "alice@home.test" || r.str("home_domain") != "home.test" ||
-		len(r.body) != 4 || r.header.Get("Access-Control-Allow-Origin") != "*" {
+		r.body["moved_to"] != nil || len(r.body) != 5 || r.header.Get("Access-Control-Allow-Origin") != "*" {
 		t.Fatalf("alice: %s", r.raw)
 	}
 	for _, h := range []string{"carol", "nobody"} { // local and unknown look the same
 		r = f.remote.api("GET", "/v1/users/"+h+"/identity", nil)
 		f.remote.expect(r, 200, "")
-		if r.body["federated"] != false || r.body["identity"] != nil || r.body["home_domain"] != nil || len(r.body) != 4 {
+		if r.body["federated"] != false || r.body["identity"] != nil || r.body["home_domain"] != nil || r.body["moved_to"] != nil || len(r.body) != 5 {
 			t.Fatalf("%s: %s", h, r.raw)
 		}
 	}

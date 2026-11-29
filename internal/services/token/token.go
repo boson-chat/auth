@@ -94,6 +94,23 @@ type TokenServiceImpl interface {
 	// MintFederation mints a federation assertion (typ boson-fed+jwt) for
 	// another Boson server, the audience (docs/federation.md).
 	MintFederation(ctx context.Context, a FederationAssertion) (string, time.Time, error)
+	// MintMove mints an account move bundle (typ boson-move+jwt) for the
+	// new server, the audience (docs/federation.md#account-moves).
+	MintMove(ctx context.Context, m MoveBundle) (string, time.Time, error)
+}
+
+// TypMove is the typ header of account move bundles.
+const TypMove = "boson-move+jwt"
+
+// MoveBundle is an account move bundle: who is moving (the assertion's
+// identity claims) and the "move" claim, the bundle's content.
+type MoveBundle struct {
+	User     *user.User
+	Audience string // the new server's issuer
+	Domain   string // boson_domain: this install's domain
+	TTL      time.Duration
+	// Move is the "move" claim (a JSON object).
+	Move any
 }
 
 // TypFederation is the typ header of federation assertions.
@@ -254,6 +271,32 @@ func (s *TokenService) MintFederation(ctx context.Context, a FederationAssertion
 		c["picture"] = a.Picture
 	}
 	tok, err := s.sign(ctx, TypFederation, c)
+	return tok, exp, err
+}
+
+func (s *TokenService) MintMove(ctx context.Context, m MoveBundle) (string, time.Time, error) {
+	u := m.User
+	if u == nil || u.ID == "" || m.Audience == "" || m.Domain == "" || m.TTL <= 0 || m.Move == nil {
+		return "", time.Time{}, errors.New("token: incomplete move bundle")
+	}
+	now := s.opts.Now().UTC().Truncate(time.Second)
+	exp := now.Add(m.TTL)
+	name := u.DisplayName
+	if name == "" {
+		name = u.Username
+	}
+	tok, err := s.sign(ctx, TypMove, jwt.MapClaims{
+		"iss":                s.opts.Issuer,
+		"sub":                u.ID,
+		"aud":                m.Audience,
+		"iat":                now.Unix(),
+		"exp":                exp.Unix(),
+		"jti":                ids.New(ids.TokenID),
+		"boson_domain":       m.Domain,
+		"preferred_username": u.Username,
+		"name":               name,
+		"move":               m.Move,
+	})
 	return tok, exp, err
 }
 

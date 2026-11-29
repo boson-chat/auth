@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"github.com/boson-chat/auth/internal/apperr"
 	"github.com/boson-chat/auth/internal/db"
 	"github.com/boson-chat/auth/internal/db/repositories"
+	"github.com/boson-chat/auth/internal/db/repositories/accountmove"
 	fedrepo "github.com/boson-chat/auth/internal/db/repositories/federation"
 	"github.com/boson-chat/auth/internal/db/repositories/role"
 	"github.com/boson-chat/auth/internal/db/repositories/user"
@@ -73,6 +75,8 @@ type Metadata struct {
 	AssertionEndpoint string `json:"assertion_endpoint"`
 	LoginEndpoint     string `json:"login_endpoint"`
 	Accepts           string `json:"accepts"`
+	// Moves is the account moves block (move.go).
+	Moves *MovesMetadata `json:"moves"`
 }
 
 // LoginResult is a successful federated sign-in.
@@ -119,13 +123,29 @@ type FederationServiceImpl interface {
 	WebOrigins(ctx context.Context) (WebOrigins, error)
 	// RunWebOrigins keeps that list fresh until ctx is done.
 	RunWebOrigins(ctx context.Context)
+
+	// Account moves (move.go). New server:
+	RequestMove(ctx context.Context, p *authn.Principal, from string) (*MoveRequestResult, error)
+	MoveImport(ctx context.Context, userID, id string) (*accountmove.Import, error)
+	ReceiveMove(ctx context.Context, bundle string) (string, *accountmove.Import, error)
+	ImportMoveFile(ctx context.Context, p *authn.Principal, bundle string) (*accountmove.Import, error)
+	MovedFrom(ctx context.Context, userID string) (string, error)
+	// Old server:
+	MoveOut(ctx context.Context, p *authn.Principal, in MoveOutInput) (*accountmove.Move, error)
+	ExportMove(ctx context.Context, p *authn.Principal, to string, data json.RawMessage) (*MoveFile, error)
+	Moved(ctx context.Context, userID string) (*accountmove.Move, error)
+	ReadOnly(ctx context.Context, userID string) (bool, error)
+	SetOldAccount(ctx context.Context, p *authn.Principal, old string) (*accountmove.Move, error)
+	UndoMove(ctx context.Context, p *authn.Principal) error
 }
 
 var _ FederationServiceImpl = (*FederationService)(nil)
 
 // Deps are the service's collaborators.
 type Deps struct {
-	Repo     fedrepo.FederationRepositoryImpl
+	Repo fedrepo.FederationRepositoryImpl
+	// Moves keeps account moves (nil: moves are unavailable).
+	Moves    accountmove.AccountMoveRepositoryImpl
 	Users    user.UserRepositoryImpl
 	Roles    role.RoleRepositoryImpl
 	Tx       db.TxManagerImpl
@@ -323,7 +343,7 @@ func (s *FederationService) Metadata(ctx context.Context) (Metadata, error) {
 	return Metadata{
 		Version: 1, Issuer: s.issuer(), JWKSURI: base + "/.well-known/jwks.json",
 		AssertionEndpoint: base + "/v1/federation/assertions", LoginEndpoint: base + "/v1/federation/login",
-		Accepts: st.Mode,
+		Accepts: st.Mode, Moves: s.movesMetadata(st),
 	}, nil
 }
 
@@ -370,6 +390,11 @@ func (s *FederationService) Assert(ctx context.Context, p *authn.Principal, audi
 		return "", time.Time{}, err
 	} else if fed {
 		return "", time.Time{}, ErrFederatedAccount
+	}
+	if ro, err := s.ReadOnly(ctx, p.UserID); err != nil {
+		return "", time.Time{}, err
+	} else if ro {
+		return "", time.Time{}, ErrAccountMoved.WithMessage("this account moved to another server; sign in with that one instead")
 	}
 	audience = strings.TrimSpace(audience)
 	if len(audience) > 512 || config.ValidateServiceURL(audience, s.Config.FederationConfig.AllowHTTP) != nil {
@@ -796,6 +821,9 @@ type Identity struct {
 	Federated  bool    `json:"federated"`
 	Identity   *string `json:"identity"`
 	HomeDomain *string `json:"home_domain"`
+	// MovedTo: the account moved to another server (user@domain) and its
+	// user published the pointer; null otherwise.
+	MovedTo *string `json:"moved_to"`
 }
 
 // MaxIdentityLookup bounds POST /v1/users/identities.
@@ -823,10 +851,20 @@ func (s *FederationService) Identities(ctx context.Context, handles []string) (m
 	if err != nil {
 		return nil, err
 	}
+	moved := map[string]*accountmove.Move{}
+	if s.Moves != nil {
+		if moved, err = s.Moves.MovesByUsernames(ctx, folded); err != nil {
+			return nil, err
+		}
+	}
 	for h, id := range out {
 		if a := found[nick.Fold(h)]; a != nil {
 			ident, dom := a.Identity(), a.HomeDomain
 			id.Federated, id.Identity, id.HomeDomain = true, &ident, &dom
+		}
+		if m := moved[nick.Fold(h)]; m != nil {
+			to := m.MovedTo
+			id.MovedTo = &to
 		}
 	}
 	return out, nil
@@ -985,5 +1023,8 @@ func (s *FederationService) RevokeDomainSessions(ctx context.Context, actorID, d
 
 // Cleanup prunes expired replay-cache entries.
 func (s *FederationService) Cleanup(ctx context.Context) error {
-	return s.Repo.PruneSeen(ctx, s.now())
+	if err := s.Repo.PruneSeen(ctx, s.now()); err != nil {
+		return err
+	}
+	return s.cleanupMoves(ctx)
 }

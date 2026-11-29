@@ -66,6 +66,15 @@ type FederationConfig struct {
 	RemoteMaxFile     string `env:"FEDERATION_REMOTE_MAX_FILE"`
 	// Federated users may get voice (and video) tokens.
 	RemoteVoice bool `default:"true" env:"FEDERATION_REMOTE_VOICE"`
+	// Account moves (docs/federation.md#account-moves): accounts of other
+	// Boson servers may be brought here (in), and this server's accounts
+	// may be moved to other servers (out).
+	MovesIn  bool `default:"true" env:"FEDERATION_MOVES_IN"`
+	MovesOut bool `default:"true" env:"FEDERATION_MOVES_OUT"`
+	// Account moves started per user (move requests, moves, exports and
+	// imports together): burst and per minute.
+	MoveBurst     int     `default:"10" env:"FEDERATION_MOVE_BURST"`
+	MovePerMinute float64 `default:"2" env:"FEDERATION_MOVE_PER_MINUTE"`
 	// Timeout for discovery, JWKS and directory requests.
 	HTTPTimeout time.Duration `default:"10s" env:"FEDERATION_HTTP_TIMEOUT"`
 	// Accept http:// discovery, JWKS and directory URLs (dev only).
@@ -115,6 +124,18 @@ func (f FederationConfig) AssertLimit() (int, float64) {
 	}
 	if r <= 0 {
 		r = 10
+	}
+	return b, r
+}
+
+// MoveLimit is the per-user account move rate limit (burst, per minute).
+func (f FederationConfig) MoveLimit() (int, float64) {
+	b, r := f.MoveBurst, f.MovePerMinute
+	if b <= 0 {
+		b = 10
+	}
+	if r <= 0 {
+		r = 2
 	}
 	return b, r
 }
@@ -294,6 +315,8 @@ const (
 	KeyFederationDirectoryURL      = "auth.federation.directory_url"
 	KeyFederationRemoteUploadQuota = "auth.federation.remote_upload_quota"
 	KeyFederationRemoteVoice       = "auth.federation.remote_voice"
+	KeyFederationMovesIn           = "auth.federation.moves_in"
+	KeyFederationMovesOut          = "auth.federation.moves_out"
 )
 
 // MaxFederationDomains bounds the allow and block lists.
@@ -309,10 +332,13 @@ type FederationFile struct {
 	DirectoryURL      *string
 	RemoteUploadQuota *string
 	RemoteVoice       *bool
+	MovesIn           *bool
+	MovesOut          *bool
 }
 
 // Fields lists the settings set in the file by their JSON names (mode,
-// allow, block, directory_url, remote_upload_quota, remote_voice).
+// allow, block, directory_url, remote_upload_quota, remote_voice,
+// moves_in, moves_out).
 func (f FederationFile) Fields() []string {
 	var out []string
 	add := func(name string, set bool) {
@@ -326,6 +352,8 @@ func (f FederationFile) Fields() []string {
 	add("directory_url", f.DirectoryURL != nil)
 	add("remote_upload_quota", f.RemoteUploadQuota != nil)
 	add("remote_voice", f.RemoteVoice != nil)
+	add("moves_in", f.MovesIn != nil)
+	add("moves_out", f.MovesOut != nil)
 	return out
 }
 
@@ -392,7 +420,18 @@ func loadFederation(auth *configfile.Section, f *FileConfig) error {
 	} else {
 		ff.RemoteVoice = v
 	}
-	f.Unknown = append(f.Unknown, sec.Unknown("mode", "allow", "block", "directory_url", "remote_upload_quota", "remote_voice")...)
+	if v, err := sec.Bool("moves_in"); err != nil {
+		return err
+	} else {
+		ff.MovesIn = v
+	}
+	if v, err := sec.Bool("moves_out"); err != nil {
+		return err
+	} else {
+		ff.MovesOut = v
+	}
+	f.Unknown = append(f.Unknown, sec.Unknown("mode", "allow", "block", "directory_url", "remote_upload_quota", "remote_voice",
+		"moves_in", "moves_out")...)
 	return nil
 }
 
@@ -416,6 +455,12 @@ func (c *Config) withFederation(ff FederationFile) {
 	if ff.RemoteVoice != nil {
 		fc.RemoteVoice = *ff.RemoteVoice
 	}
+	if ff.MovesIn != nil {
+		fc.MovesIn = *ff.MovesIn
+	}
+	if ff.MovesOut != nil {
+		fc.MovesOut = *ff.MovesOut
+	}
 }
 
 func (f FederationFile) flatten(m map[string]any) {
@@ -430,4 +475,6 @@ func (f FederationFile) flatten(m map[string]any) {
 	put(KeyFederationDirectoryURL, f.DirectoryURL != nil, deref(f.DirectoryURL))
 	put(KeyFederationRemoteUploadQuota, f.RemoteUploadQuota != nil, deref(f.RemoteUploadQuota))
 	put(KeyFederationRemoteVoice, f.RemoteVoice != nil, deref(f.RemoteVoice))
+	put(KeyFederationMovesIn, f.MovesIn != nil, deref(f.MovesIn))
+	put(KeyFederationMovesOut, f.MovesOut != nil, deref(f.MovesOut))
 }

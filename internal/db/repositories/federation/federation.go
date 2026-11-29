@@ -78,6 +78,8 @@ type SettingsRow struct {
 	DirectoryURL      *string
 	RemoteUploadQuota *string
 	RemoteVoice       *bool
+	MovesIn           *bool
+	MovesOut          *bool
 	UpdatedAt         *time.Time
 	UpdatedBy         *string
 }
