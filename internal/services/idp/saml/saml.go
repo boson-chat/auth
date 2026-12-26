@@ -58,6 +58,8 @@ type Config struct {
 	NameIDFormat string `json:"name_id_format,omitempty"`
 	// SignRequests signs AuthnRequests with the SP key.
 	SignRequests bool `json:"sign_requests,omitempty"`
+	// password_reset_url (password_reset_params is OIDC only).
+	idp.PasswordReset
 }
 
 // Defaults cover Okta, Entra ID, ADFS, Authentik, Keycloak and LDAP-style OIDs.
@@ -165,6 +167,9 @@ func (k Kind) Normalize(m map[string]any) (map[string]any, error) {
 			return nil, apperr.Invalid("entity_id and attribute names must be at most 512 bytes")
 		}
 	}
+	if c.PasswordReset, err = idp.NormalizePasswordReset(c.PasswordReset, false, k.AllowHTTP); err != nil {
+		return nil, err
+	}
 	out := map[string]any{}
 	b, _ := json.Marshal(c)
 	_ = json.Unmarshal(b, &out)
@@ -230,6 +235,8 @@ func (p *Provider) Kind() string        { return identity.KindSAML }
 func (p *Provider) Slug() string        { return p.slug }
 func (p *Provider) DisplayName() string { return p.displayName }
 
+func (p *Provider) PasswordReset() idp.PasswordReset { return idp.PasswordReset{URL: p.cfg.URL} }
+
 // Metadata returns the SP metadata XML (doesn't need the IdP).
 func (p *Provider) Metadata() ([]byte, error) {
 	sp := p.base
@@ -282,7 +289,9 @@ func (p *Provider) serviceProvider(ctx context.Context) (*crewsaml.ServiceProvid
 	return p.sp, nil
 }
 
-func (p *Provider) BeginLogin(ctx context.Context, state string) (*idp.LoginRequest, error) {
+// BeginLogin ignores reset: SAML has no standard way to ask the IdP for its
+// password reset screen.
+func (p *Provider) BeginLogin(ctx context.Context, state string, _ bool) (*idp.LoginRequest, error) {
 	sp, err := p.serviceProvider(ctx)
 	if err != nil {
 		return nil, err

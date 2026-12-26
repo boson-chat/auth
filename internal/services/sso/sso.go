@@ -81,6 +81,9 @@ type StartInput struct {
 	// Optional client PKCE for code mode: S256 challenge of a verifier the
 	// client sends to /v1/sso/exchange.
 	CodeChallenge, CodeChallengeMethod string
+	// Reset (?reset=1): the user goes to the IdP to reset their password,
+	// then signs in as usual (idp.IdentityProvider.BeginLogin).
+	Reset bool
 }
 
 // StartResult: send the browser to Login and set Cookie (the sealed state).
@@ -140,6 +143,12 @@ type SSOServiceImpl interface {
 	// sent a challenge) for a session.
 	Exchange(ctx context.Context, code, verifier string) (*authn.Tokens, error)
 	SAMLMetadata(ctx context.Context, slug string) ([]byte, error)
+	// ResetLink is where users of the enabled provider slug reset their
+	// password ("" = no link, or no such enabled provider).
+	ResetLink(ctx context.Context, slug string) string
+	// PasswordResetProviders lists the enabled providers userID has
+	// identities at, with their reset links (account.Deps.SSOProviders).
+	PasswordResetProviders(ctx context.Context, userID string) ([]account.SSOProvider, error)
 
 	ListProviders(ctx context.Context) ([]*ProviderView, error)
 	GetProvider(ctx context.Context, id string) (*ProviderView, error)
@@ -304,8 +313,58 @@ func (s *SSOService) Providers(context.Context) []idp.ProviderInfo {
 	list := s.Registry.List()
 	for i := range list {
 		list[i].StartURL = s.StartURL(list[i].Slug)
+		if p, err := s.Registry.Get(list[i].Slug); err == nil {
+			list[i].PasswordResetURL = s.resetLink(p)
+		}
 	}
 	return list
+}
+
+// resetLink is where p's users reset their password: password_reset_url,
+// else for OIDC a sign-in that opens the IdP's reset screen
+// (password_reset_params, prompt=login), else none. The client adds its
+// usual start parameters (return_to, mode, code_challenge) to the start URL.
+func (s *SSOService) resetLink(p idp.IdentityProvider) string {
+	if u := p.PasswordReset().URL; u != "" {
+		return u
+	}
+	if p.Kind() == identity.KindOIDC {
+		return s.StartURL(p.Slug()) + "?reset=1"
+	}
+	return ""
+}
+
+func (s *SSOService) ResetLink(ctx context.Context, slug string) string {
+	p, err := s.Registry.Get(slug)
+	if err != nil {
+		return ""
+	}
+	return s.resetLink(p)
+}
+
+func (s *SSOService) PasswordResetProviders(ctx context.Context, userID string) ([]account.SSOProvider, error) {
+	list, err := s.Identities.ListIdentitiesByUser(ctx, userID)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	var out []account.SSOProvider
+	seen := map[string]bool{}
+	for _, i := range list {
+		if seen[i.ProviderSlug] {
+			continue
+		}
+		seen[i.ProviderSlug] = true
+		// Disabled providers are skipped: nobody can sign in there now.
+		p, err := s.live(ctx, i.ProviderSlug)
+		if errors.Is(err, ErrUnknownProvider) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, account.SSOProvider{Slug: p.Slug(), DisplayName: p.DisplayName(), ResetURL: s.resetLink(p)})
+	}
+	return out, nil
 }
 
 // ---- login flow -----------------------------------------------------------
@@ -345,7 +404,7 @@ func (s *SSOService) Start(ctx context.Context, in StartInput) (*StartResult, er
 		return res, err
 	}
 	state := opaque.New("")
-	lr, err := p.BeginLogin(ctx, state)
+	lr, err := p.BeginLogin(ctx, state, in.Reset)
 	if err != nil {
 		logger.FromCtx(ctx).Error().Err(err).Str("slug", in.Slug).Msg("sso start")
 		return res, ErrUnavailable

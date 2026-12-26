@@ -22,6 +22,7 @@ const (
 	EventLogout               = "logout"
 	EventRefreshReuse         = "refresh_token_reuse"
 	EventPasswordResetRequest = "password_reset_requested"
+	EventPasswordResetSSO     = "password_reset_sso" // forgot password, account signs in through IdPs (meta: providers)
 	EventPasswordReset        = "password_reset"
 	EventPasswordChanged      = "password_changed"
 	EventSessionRevoked       = "session_revoked"

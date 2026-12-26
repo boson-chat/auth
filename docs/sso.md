@@ -33,6 +33,7 @@ errors         → 303 to return_to?error=<code>&error_description=<text>
 | `mode` | `cookie` or `code`. Default: `cookie` for our web origins, `code` for everything else. `cookie` is refused for non-web origins. |
 | `invite_code` | for sign-up while `registration` is `invite` |
 | `code_challenge`, `code_challenge_method=S256` | optional client PKCE for `code` mode (recommended for native apps; see below) |
+| `reset` | `1`: a [password reset](#password-reset) sign-in. OIDC adds the provider's `password_reset_params` and `prompt=login` (unless those set `prompt`) to the authorization request; SAML ignores it. The rest of the flow is an ordinary sign-in. |
 
 The state (random `state`, OIDC nonce and PKCE verifier, SAML request id,
 `return_to`, mode, invite code, client challenge) is sealed with AES-256-GCM
@@ -120,8 +121,11 @@ Given provider `p` and the identity the IdP asserted (`subject`, `email`,
    - **email** set on the account (and marked verified) only if
      `trust_email` and the IdP says it's verified and no other account has it;
      otherwise it stays only on the identity.
-   - no password (they can set one with "forgot password" once they have an
-     email, or an admin can send a reset).
+   - no password. While the provider is enabled, "forgot password" sends
+     them to the provider ([password reset](#password-reset)) and admins
+     can't send a Boson reset (`409 sso_account`); once no linked provider
+     is enabled, forgot password and admin resets give a Boson password as
+     for any account.
 4. Else → `no_linked_account`.
 
 SSO logins are **not** subject to `require_email_verification`: the IdP
@@ -134,6 +138,63 @@ and no other identity) is refused with `409 last_login_method`. Linking an
 additional provider to an existing account from account settings (with the
 session's user as target) is not implemented yet; today accounts get further
 identities only through rule 2.
+
+## Password reset
+
+An account that signs in only through identity providers has no Boson
+password: its password lives at the provider. `POST /v1/password/forgot`
+for such an account (no `password_credentials` row, and at least one
+identity at an **enabled** provider) creates no reset token; it emails
+`sso_password_reset` instead, once per enabled provider (at most 3): "Your
+account signs in with *Provider*, … reset your password at *Provider*" with
+the provider's reset link. The HTTP answer is the same 202 as for every
+other address, and the audit log gets `password_reset_sso` (meta:
+`providers`, the slugs). Accounts that have a password keep the Boson reset
+link, also when they have identities. `POST
+/v1/admin/users/{id}/password-reset` answers `409 sso_account` (naming the
+provider) for these accounts. Federated accounts have no email here, so
+forgot password never finds them; admin resets answer `409
+federated_account` as before.
+
+The reset link of a provider:
+
+1. its `password_reset_url` (any provider kind), the provider's own page;
+2. else, for OIDC, `$PUBLIC_URL/v1/sso/{slug}/start?reset=1`: an ordinary
+   sign-in through the provider that adds `password_reset_params` and
+   `prompt=login`, so the user lands on the provider's pages (on its reset
+   screen, if the parameters ask for it, or its sign-in page with its
+   "forgot password"), resets the password there and comes back to Boson
+   signed in. In emails the link is used as is (back to `APP_URL`, cookie
+   mode); clients add their usual `return_to`, `mode` and `code_challenge`;
+3. else (SAML without `password_reset_url`): no link; the email only names
+   the provider.
+
+The link is `password_reset_url` in `GET /v1/config` `sso_providers[]` and
+in `GET /v1/me/identities` `identities[]` (enabled providers only; omitted
+when there is none). `has_password` there says whether the account has a
+Boson password, for account settings to show "managed by *Provider*"
+instead of a change-password form.
+
+Provider config keys (both optional, both kinds unless noted):
+
+| Key | |
+|---|---|
+| `password_reset_url` | absolute `https` URL (http only where `issuer` / `idp_metadata_url` may be http), at most 1024 bytes |
+| `password_reset_params` | OIDC only: `{name: value}` strings added to the authorization request of a reset sign-in, at most 10; names `A-Z a-z 0-9 _ . -`, values single-line, at most 256 bytes. Protocol parameters are refused: `client_id`, `client_secret`, `redirect_uri`, `state`, `nonce`, `response_type`, `response_mode`, `scope`, `code_challenge*`, `request`, `request_uri`, `claims`, `id_token_hint`, `registration`. `prompt` may be set (default `login`). |
+
+**Logto.** Logto's hosted pages only work inside an authorization request
+(opening `/forgot-password` directly ends on `/unknown-session`). Set
+`password_reset_params` to `{"first_screen": "reset_password"}` and leave
+`password_reset_url` empty: the reset sign-in opens Logto's reset-password
+form ([first screen
+parameters](https://docs.logto.io/end-user-flows/authentication-parameters/first-screen),
+Logto OSS 1.15 and later; "Forgot password" must be enabled in Console →
+Sign-in & account).
+
+```json
+{"issuer": "https://id.example/oidc", "client_id": "…",
+ "password_reset_params": {"first_screen": "reset_password"}}
+```
 
 ## Admin API
 
@@ -173,8 +234,9 @@ and always includes `openid`. The claim names are optional overrides.
 `AUTH_KEY_ENCRYPTION_KEY` (AES-256-GCM, bound to the provider id) in its own
 column and never returned; responses carry `has_client_secret` (top level and
 in `config`). Omit it in a PATCH to keep it, send `""` to remove it (public
-clients). Unknown keys are rejected. If the ID token lacks the email claim,
-auth also asks the UserInfo endpoint.
+clients). `password_reset_url` and `password_reset_params` are described
+under [password reset](#password-reset). Unknown keys are rejected. If the
+ID token lacks the email claim, auth also asks the UserInfo endpoint.
 
 Response (`provider`):
 
@@ -214,6 +276,8 @@ Register `redirect_uri` at the IdP.
   `preferred_username`; display name `displayName`, `name`, `cn`,
   `…/identity/claims/displayname`.
 - `sign_requests`: sign AuthnRequests with the SP key (some IdPs require it).
+- `password_reset_url`: the IdP's reset-password page ([password
+  reset](#password-reset)).
 
 SAML has no `email_verified`: an asserted email counts as verified, so
 `trust_email` means "this IdP's email attribute is authoritative".

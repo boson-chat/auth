@@ -35,7 +35,7 @@ const (
 
 // placeholders are the names a custom document may use.
 var placeholders = map[string]phKind{
-	"subject": phText, "network": phText, "username": phText, "inviter": phText, "expires": phText,
+	"subject": phText, "network": phText, "username": phText, "inviter": phText, "expires": phText, "provider": phText,
 	"footer": phText, "sender_name": phText,
 	"link": phURL, "logo_url": phURL,
 	"accent": phColor, "accent_text": phColor,

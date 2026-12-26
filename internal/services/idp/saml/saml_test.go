@@ -23,9 +23,15 @@ func TestNormalize(t *testing.T) {
 		{"idp_metadata_xml": "<EntityDescriptor xmlns=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"x\"/>"},
 		{"idp_metadata_xml": idpXML, "name_id_format": "transient"},
 		{"idp_metadata_xml": idpXML, "unknown": true},
+		{"idp_metadata_xml": idpXML, "password_reset_params": map[string]any{"first_screen": "reset_password"}},
+		{"idp_metadata_xml": idpXML, "password_reset_url": "ftp://idp.example.com/reset"},
 	} {
 		if _, err := k.Normalize(bad); err == nil {
 			t.Errorf("Normalize(%v) accepted", bad)
 		}
+	}
+	out, err = k.Normalize(map[string]any{"idp_metadata_xml": idpXML, "password_reset_url": "https://idp.example.com/reset"})
+	if err != nil || out["password_reset_url"] != "https://idp.example.com/reset" {
+		t.Fatalf("password_reset_url: %v %v", out, err)
 	}
 }

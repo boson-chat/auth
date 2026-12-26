@@ -84,6 +84,7 @@ func (h *Handlers) ssoStart(w nethttp.ResponseWriter, r *nethttp.Request) {
 	res, err := h.SSO.Start(r.Context(), sso.StartInput{
 		Slug: r.PathValue("slug"), ReturnTo: q.Get("return_to"), Mode: q.Get("mode"), InviteCode: q.Get("invite_code"),
 		CodeChallenge: q.Get("code_challenge"), CodeChallengeMethod: q.Get("code_challenge_method"),
+		Reset: q.Get("reset") == "1" || q.Get("reset") == "true",
 	})
 	if err != nil {
 		if res != nil && res.ReturnTo != "" {
@@ -195,15 +196,18 @@ type identityJSON struct {
 	Email               *string    `json:"email"`
 	CreatedAt           time.Time  `json:"created_at"`
 	LastLoginAt         *time.Time `json:"last_login_at"`
+	// PasswordResetURL is where to reset the password at the provider
+	// (sso.SSOServiceImpl.ResetLink; omitted when there is none).
+	PasswordResetURL string `json:"password_reset_url,omitempty"`
 }
 
-func toIdentities(list []*identity.IdentityView) []identityJSON {
+func (h *Handlers) toIdentities(r *nethttp.Request, list []*identity.IdentityView) []identityJSON {
 	out := make([]identityJSON, 0, len(list))
 	for _, i := range list {
 		out = append(out, identityJSON{
 			ID: i.ID, ProviderID: i.ProviderID, ProviderSlug: i.ProviderSlug, ProviderKind: i.ProviderKind,
 			ProviderDisplayName: i.ProviderDisplayName, Subject: i.Subject, Email: i.Email,
-			CreatedAt: i.CreatedAt, LastLoginAt: i.LastLoginAt,
+			CreatedAt: i.CreatedAt, LastLoginAt: i.LastLoginAt, PasswordResetURL: h.SSO.ResetLink(r.Context(), i.ProviderSlug),
 		})
 	}
 	return out
@@ -221,7 +225,7 @@ func (h *Handlers) listMyIdentities(w nethttp.ResponseWriter, r *nethttp.Request
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, nethttp.StatusOK, map[string]any{"identities": toIdentities(list), "has_password": hasPW})
+	writeJSON(w, nethttp.StatusOK, map[string]any{"identities": h.toIdentities(r, list), "has_password": hasPW})
 }
 
 func (h *Handlers) unlinkMyIdentity(w nethttp.ResponseWriter, r *nethttp.Request) {
