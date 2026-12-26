@@ -54,6 +54,10 @@ const (
 	sendTimeout   = 30 * time.Second
 )
 
+// PurposeSSOReset: forgot password for an account that signs in through an
+// identity provider.
+const PurposeSSOReset = "sso_password_reset"
+
 type EmailServiceImpl interface {
 	// SendVerification and SendPasswordReset send in the background so the
 	// response time does not depend on the mail server (or on whether an
@@ -66,6 +70,10 @@ type EmailServiceImpl interface {
 	// SendAccountSetup invites a user an admin created to choose a password
 	// (a reset-password token, opened on the same page).
 	SendAccountSetup(ctx context.Context, u *user.User, token string, ttl time.Duration)
+	// SendSSOPasswordReset tells u, whose account signs in with provider
+	// (its display name), to reset the password there, at link ("" = no
+	// link to give: the email only names the provider).
+	SendSSOPasswordReset(ctx context.Context, u *user.User, provider, link string)
 	// ResetLink is the password reset / account setup link for token (the
 	// link those emails carry), for an admin to hand over when no email can
 	// be sent.
@@ -240,6 +248,10 @@ func (s *EmailService) SendAccountSetup(ctx context.Context, u *user.User, token
 	s.sendUser(ctx, u, catalog[config.EmailAccountSetup], s.link(ResetPath, token), ttl)
 }
 
+func (s *EmailService) SendSSOPasswordReset(ctx context.Context, u *user.User, provider, link string) {
+	s.send(ctx, u, catalog[config.EmailSSOPasswordReset], Vars{Network: s.site(), Username: u.Username, Link: link, Provider: provider})
+}
+
 // render builds an email: Boson's built-in templates while auth.email is
 // absent (and nothing is overridden), otherwise the branded layout.
 func (s *EmailService) render(tpl template, v Vars, cfg *config.EmailConfig, over *config.EmailTemplate, cu custom) (Rendered, error) {
@@ -280,17 +292,21 @@ func (s *EmailService) message(to string, r Rendered, link string) mailer.Messag
 }
 
 func (s *EmailService) sendUser(ctx context.Context, u *user.User, tpl template, link string, ttl time.Duration) {
+	s.send(ctx, u, tpl, Vars{Network: s.site(), Username: u.Username, Link: link, Expires: humanize(ttl)})
+}
+
+func (s *EmailService) send(ctx context.Context, u *user.User, tpl template, v Vars) {
 	to := u.EmailOrEmpty() // only ever the stored address
 	if to == "" {
 		return
 	}
 	cfg := s.cfg.Load()
-	r, err := s.render(tpl, Vars{Network: s.site(), Username: u.Username, Link: link, Expires: humanize(ttl)}, cfg, nil, s.customFor(cfg, tpl.name))
+	r, err := s.render(tpl, v, cfg, nil, s.customFor(cfg, tpl.name))
 	if err != nil {
 		logger.FromCtx(ctx).Error().Err(err).Msg("email template")
 		return
 	}
-	msg := s.message(to, r, link)
+	msg := s.message(to, r, v.Link)
 	purpose := tpl.purpose
 	bg := context.WithoutCancel(ctx)
 	s.wg.Go(func() {
@@ -315,7 +331,7 @@ func (s *EmailService) sample(name, username string) (template, Vars, error) {
 	if !ok {
 		return template{}, Vars{}, ErrUnknownTemplate
 	}
-	v := Vars{Network: s.site(), Username: username, Inviter: username}
+	v := Vars{Network: s.site(), Username: username, Inviter: username, Provider: "Example ID"}
 	switch name {
 	case config.EmailVerification:
 		v.Link, v.Expires = s.link(VerifyPath, "example-token"), humanize(s.opts.VerifyTTL)
@@ -325,6 +341,8 @@ func (s *EmailService) sample(name, username string) (template, Vars, error) {
 		v.Link, v.Expires = s.link(ResetPath, "example-token"), humanize(s.opts.SetupTTL)
 	case config.EmailInvite:
 		v.Link, v.Expires = s.opts.AppURL+"/#invite=inv_example", humanize(s.opts.InviteTTL)
+	case config.EmailSSOPasswordReset:
+		v.Link = "https://id.example/reset-password"
 	}
 	return tpl, v, nil
 }

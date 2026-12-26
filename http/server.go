@@ -268,11 +268,16 @@ func Build(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		logger.FromCtx(ctx).Info().Str("strategy", nc.Strategy).Bool("signup", nickServService.Signup().Available).
 			Msg("accounts: NickServ backend")
 	}
+	var ssoService sso.SSOServiceImpl
 	accountService := account.NewAccountService(account.Deps{
 		Users: userRepo, Credentials: credRepo, EmailTokens: emailTokenRepo, Roles: roleRepo, Tx: database,
 		Invites: inviteService, Sessions: sessionService, Email: emailService, Audit: auditService,
 		Settings: settingsService, Hasher: hasher, Metrics: m, Config: cfg.AccountConfig, Now: opts.Now,
 		NickServ: nickServService, Federated: fedRepo.IsFederated,
+		// ssoService is made below (it needs the account package).
+		SSOProviders: func(ctx context.Context, userID string) ([]account.SSOProvider, error) {
+			return ssoService.PasswordResetProviders(ctx, userID)
+		},
 	})
 	federationService := federation.NewFederationService(federation.Deps{
 		Repo: fedRepo, Moves: moveRepo, Users: userRepo, Roles: roleRepo, Tx: database, Sessions: sessionService, Tokens: tokenService,
@@ -300,7 +305,7 @@ func Build(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 		_ = database.Close()
 		return nil, err
 	}
-	ssoService, err := sso.NewSSOService(sso.Deps{
+	ssoService, err = sso.NewSSOService(sso.Deps{
 		Identities: identityRepo, Codes: ssoCodeRepo, Users: userRepo, Credentials: credRepo, Tx: database,
 		Registry: registry, Invites: inviteService, Settings: settingsService, Authn: authnService,
 		Audit: auditService, Metrics: m, ReturnTo: returnTo, EncryptionKey: kek,

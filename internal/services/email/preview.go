@@ -198,7 +198,7 @@ func previewKey(name string, v Vars, cfg *config.EmailConfig, over *config.Email
 		}
 		str(*p)
 	}
-	for _, s := range []string{name, v.Network, v.Username, v.Link, v.Expires, v.Inviter, logo.URL, from} {
+	for _, s := range []string{name, v.Network, v.Username, v.Link, v.Expires, v.Inviter, v.Provider, logo.URL, from} {
 		str(s)
 	}
 	binary.LittleEndian.PutUint32(n[:4], uint32(logo.Width))

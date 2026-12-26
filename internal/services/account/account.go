@@ -95,14 +95,19 @@ type AccountServiceImpl interface {
 	// mail server (verification is off then).
 	ResendVerification(ctx context.Context, userID, emailAddr, returnTo string) error
 	// ForgotPassword emails a reset link to the stored address of the account
-	// with that email. It always returns nil to clients, except
-	// email_not_configured without a mail server (the same for everyone).
+	// with that email. An account without a password that signs in through
+	// an enabled identity provider gets, instead, an email pointing to the
+	// provider's reset (one per provider). It always returns nil to clients,
+	// except email_not_configured without a mail server (the same for
+	// everyone).
 	ForgotPassword(ctx context.Context, emailAddr string) error
 	// SendPasswordReset emails userID a reset link (admin action). setup
 	// words it as "choose your password" for a new account and uses
 	// ACCOUNT_SETUP_TTL. Without a mail server nothing is sent and the
 	// link is returned for the admin to hand over ("" when it was emailed).
-	// Errors: not_found, no_email (when emailing), account_disabled.
+	// Errors: not_found, no_email (when emailing), account_disabled,
+	// federated_account, sso_account (no password, signs in through an
+	// enabled identity provider).
 	SendPasswordReset(ctx context.Context, userID string, setup bool) (link string, err error)
 	// SendVerification emails userID a new verification link (admin action).
 	// Errors: not_found, no_email, already_verified, account_disabled,
@@ -138,11 +143,63 @@ type Deps struct {
 	// Federated, when set, reports federated accounts (docs/federation.md):
 	// they have no password here, so password resets don't apply.
 	Federated func(ctx context.Context, userID string) (bool, error)
+	// SSOProviders, when set, lists the enabled identity providers userID
+	// has identities at (docs/sso.md). An account without a password that
+	// has one resets its password there, not here.
+	SSOProviders func(ctx context.Context, userID string) ([]SSOProvider, error)
 }
+
+// SSOProvider is an enabled identity provider an account signs in with.
+type SSOProvider struct {
+	Slug, DisplayName string
+	// ResetURL is where to reset the password ("" = no link: a SAML
+	// provider without password_reset_url).
+	ResetURL string
+}
+
+// maxSSOResetEmails bounds the emails one forgot-password request sends to
+// an account linked to several providers (one per provider).
+const maxSSOResetEmails = 3
 
 // ErrFederatedAccount: the account belongs to another Boson server.
 var ErrFederatedAccount = apperr.New(http.StatusConflict, "federated_account",
 	"this account signs in through its home server; it has no password here")
+
+// ErrSSOAccount: the account has no password and signs in through an
+// identity provider, where its password is reset.
+var ErrSSOAccount = apperr.New(http.StatusConflict, "sso_account",
+	"this account signs in through an identity provider; it has no password here")
+
+// ssoOnly returns the enabled providers of an account that has no password
+// (nil when it has one, or no enabled provider: then a Boson password is
+// the only way back in, so resets work as before).
+func (s *AccountService) ssoOnly(ctx context.Context, userID string) ([]SSOProvider, error) {
+	if s.SSOProviders == nil {
+		return nil, nil
+	}
+	_, err := s.Credentials.Get(ctx, userID)
+	if err == nil {
+		return nil, nil
+	}
+	if !errors.Is(err, repositories.ErrNotFound) {
+		return nil, err
+	}
+	return s.SSOProviders(ctx, userID)
+}
+
+func providerNames(ps []SSOProvider) string {
+	names := make([]string, 0, len(ps))
+	for _, p := range ps {
+		names = append(names, p.DisplayName)
+	}
+	switch len(names) {
+	case 1:
+		return names[0]
+	case 2:
+		return names[0] + " or " + names[1]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+}
 
 type AccountService struct {
 	Deps
@@ -583,6 +640,26 @@ func (s *AccountService) ForgotPassword(ctx context.Context, emailAddr string) e
 	if u.Disabled() {
 		return nil
 	}
+	// An account that signs in only through an identity provider has no
+	// password here: point it there instead of creating one. The response
+	// is the same either way.
+	provs, err := s.ssoOnly(ctx, u.ID)
+	if err != nil {
+		log.Error().Err(err).Str("user_id", u.ID).Msg("forgot password sso lookup")
+		return nil
+	}
+	if len(provs) > 0 {
+		slugs := make([]string, 0, len(provs))
+		for i, p := range provs {
+			if i == maxSSOResetEmails {
+				break
+			}
+			s.Email.SendSSOPasswordReset(ctx, u, p.DisplayName, p.ResetURL)
+			slugs = append(slugs, p.Slug)
+		}
+		s.Audit.Record(ctx, u.ID, audit.EventPasswordResetSSO, map[string]any{"providers": slugs})
+		return nil
+	}
 	var tok string
 	err = s.Tx.WithTx(ctx, func(ctx context.Context) error {
 		// One live reset link at a time.
@@ -629,6 +706,12 @@ func (s *AccountService) SendPasswordReset(ctx context.Context, userID string, s
 		} else if fed {
 			return "", ErrFederatedAccount
 		}
+	}
+	if provs, err := s.ssoOnly(ctx, userID); err != nil {
+		return "", err
+	} else if len(provs) > 0 {
+		return "", ErrSSOAccount.WithMessage("this account signs in with " + providerNames(provs) +
+			"; it has no password here: its password is reset at " + providerNames(provs))
 	}
 	emailOK, err := s.emailConfigured(ctx)
 	if err != nil {

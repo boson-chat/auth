@@ -50,6 +50,8 @@ type Config struct {
 	UsernameClaim    string `json:"username_claim,omitempty"`
 	EmailClaim       string `json:"email_claim,omitempty"`
 	DisplayNameClaim string `json:"display_name_claim,omitempty"`
+	// password_reset_url, password_reset_params.
+	idp.PasswordReset
 }
 
 // Kind builds OIDC providers.
@@ -116,6 +118,9 @@ func (k Kind) Normalize(m map[string]any) (map[string]any, error) {
 			return nil, apperr.Invalid("scopes and claim names must be single words")
 		}
 	}
+	if c.PasswordReset, err = idp.NormalizePasswordReset(c.PasswordReset, true, k.AllowHTTP); err != nil {
+		return nil, err
+	}
 	out := map[string]any{}
 	b, _ := json.Marshal(c)
 	_ = json.Unmarshal(b, &out)
@@ -156,6 +161,8 @@ func (p *Provider) Kind() string        { return identity.KindOIDC }
 func (p *Provider) Slug() string        { return p.slug }
 func (p *Provider) DisplayName() string { return p.displayName }
 
+func (p *Provider) PasswordReset() idp.PasswordReset { return p.cfg.PasswordReset }
+
 // clientCtx carries our HTTP client into go-oidc and x/oauth2.
 func (p *Provider) clientCtx(ctx context.Context) context.Context {
 	return gooidc.ClientContext(ctx, p.client)
@@ -186,16 +193,42 @@ func (p *Provider) init(ctx context.Context) error {
 	return nil
 }
 
-func (p *Provider) BeginLogin(ctx context.Context, state string) (*idp.LoginRequest, error) {
+func (p *Provider) BeginLogin(ctx context.Context, state string, reset bool) (*idp.LoginRequest, error) {
 	if err := p.init(ctx); err != nil {
 		return nil, err
 	}
 	nonce := opaque.New("")
 	verifier := oauth2.GenerateVerifier()
+	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), gooidc.Nonce(nonce)}
+	if reset {
+		opts = append(opts, resetOptions(p.cfg.Params)...)
+	}
 	return &idp.LoginRequest{
-		RedirectURL: p.oauth.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), gooidc.Nonce(nonce)),
+		RedirectURL: p.oauth.AuthCodeURL(state, opts...),
 		Saved:       map[string]string{savedNonce: nonce, savedVerifier: verifier},
 	}, nil
+}
+
+// resetOptions are the extra parameters of a password-reset sign-in: the
+// configured ones (Normalize refused protocol parameters), and prompt=login
+// unless they set prompt, so the IdP shows its pages (and its "forgot
+// password") instead of silently reusing a session it still has.
+func resetOptions(params map[string]string) []oauth2.AuthCodeOption {
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	opts := make([]oauth2.AuthCodeOption, 0, len(keys)+1)
+	if _, ok := params["prompt"]; !ok {
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", "login"))
+	}
+	for _, k := range keys {
+		if !idp.ReservedResetParam(k) {
+			opts = append(opts, oauth2.SetAuthURLParam(k, params[k]))
+		}
+	}
+	return opts
 }
 
 func (p *Provider) CompleteLogin(ctx context.Context, r *http.Request, saved map[string]string) (idp.ExternalIdentity, error) {

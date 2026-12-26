@@ -10,13 +10,15 @@ import (
 )
 
 // Vars are the values of the template variables {{network}} {{username}}
-// {{link}} {{expires}} {{inviter}}.
+// {{link}} {{expires}} {{inviter}} {{provider}}.
 type Vars struct {
 	Network  string
 	Username string
 	Link     string
 	Expires  string
 	Inviter  string
+	// Provider is an identity provider's display name (sso_password_reset).
+	Provider string
 }
 
 func (v Vars) get(name string) string {
@@ -32,6 +34,8 @@ func (v Vars) get(name string) string {
 		s = v.Expires
 	case "inviter":
 		s = v.Inviter
+	case "provider":
+		s = v.Provider
 	}
 	// Values are single-line; never let one break a subject header or a
 	// paragraph.
@@ -92,10 +96,18 @@ var catalog = map[string]template{
 			"The invite expires in {{expires}}. If you weren't expecting it, you can ignore this email.",
 		button: "Accept invite",
 	},
+	config.EmailSSOPasswordReset: {
+		name: config.EmailSSOPasswordReset, purpose: PurposeSSOReset, prompt: "reset --password",
+		subject: "Reset your password at {{provider}}",
+		body: "Hi {{username}},\n\nSomeone asked to reset the password for your {{network}} account. " +
+			"It signs in with {{provider}}, so it has no {{network}} password: reset your password at {{provider}}.\n\n{{link}}\n\n" +
+			"Then sign in to {{network}} with {{provider}} as usual. If you didn't ask, ignore this email; nothing has changed.",
+		button: "Reset your password",
+	},
 }
 
 // varRe matches a known variable; anything else in braces stays literal.
-var varRe = regexp.MustCompile(`\{\{\s*(network|username|link|expires|inviter)\s*\}\}`)
+var varRe = regexp.MustCompile(`\{\{\s*(network|username|link|expires|inviter|provider)\s*\}\}`)
 
 // substitute replaces the known variables in s.
 func substitute(s string, v Vars) string {
@@ -162,6 +174,9 @@ func bodyBlocks(body string, v Vars, label, accent string) []block {
 		}
 	}
 	for _, p := range paragraphs(body) {
+		if linkOnly(p) && v.get("link") == "" {
+			continue // no link to show (sso_password_reset for SAML)
+		}
 		if m := varRe.FindStringSubmatch(p); m != nil && m[0] == p && m[1] == "link" && isHTTP(v.get("link")) {
 			flush()
 			out = append(out, block{button: true, href: v.get("link"), label: label})
@@ -184,6 +199,12 @@ func bodyBlocks(body string, v Vars, label, accent string) []block {
 	}
 	flush()
 	return out
+}
+
+// linkOnly reports whether paragraph p is just {{link}}.
+func linkOnly(p string) bool {
+	m := varRe.FindStringSubmatch(p)
+	return m != nil && m[0] == p && m[1] == "link"
 }
 
 // textHTML is linkify with line breaks.
@@ -294,7 +315,7 @@ func branded(tpl template, cfg *config.EmailConfig, over *config.EmailTemplate, 
 	if !cu.empty() {
 		vals := docValues{
 			text: map[string]string{"subject": r.Subject, "network": v.get("network"), "username": v.get("username"),
-				"inviter": v.get("inviter"), "expires": v.get("expires"), "footer": footer, "sender_name": name},
+				"inviter": v.get("inviter"), "expires": v.get("expires"), "provider": v.get("provider"), "footer": footer, "sender_name": name},
 			link: v.get("link"), logoURL: logo.URL, accent: accent,
 		}
 		if d := cu.tpl; d != nil {
@@ -334,6 +355,9 @@ func textPart(tpl template, body string, v Vars, footer string, boson bool) stri
 		out = append(out, "$ "+tpl.prompt)
 	}
 	for _, p := range paragraphs(body) {
+		if linkOnly(p) && v.get("link") == "" {
+			continue
+		}
 		if m := varRe.FindStringSubmatch(p); boson && m != nil && m[0] == p && m[1] == "link" && isHTTP(v.get("link")) && tpl.button != "" {
 			out = append(out, tpl.button+":\n"+v.get("link"))
 			continue

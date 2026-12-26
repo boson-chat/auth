@@ -58,8 +58,10 @@ type IdentityProvider interface {
 	DisplayName() string
 	// BeginLogin starts a login. state is the caller's opaque, single-use
 	// value already bound to the browser (cookie); OIDC sends it as state,
-	// SAML as RelayState.
-	BeginLogin(ctx context.Context, state string) (*LoginRequest, error)
+	// SAML as RelayState. reset: the user is going to the IdP to reset their
+	// password; OIDC adds PasswordReset().Params and prompt=login, SAML
+	// signs in as usual.
+	BeginLogin(ctx context.Context, state string, reset bool) (*LoginRequest, error)
 	// CompleteLogin validates the IdP's response (code exchange + ID token
 	// verification, or SAML signature/audience/time/InResponseTo checks) and
 	// returns the asserted identity. The caller has already checked state.
@@ -67,6 +69,8 @@ type IdentityProvider interface {
 	// Check verifies the configuration against the IdP (discovery + JWKS,
 	// or IdP metadata) for the admin "test" button.
 	Check(ctx context.Context) (map[string]any, error)
+	// PasswordReset is the configured password_reset_url / _params.
+	PasswordReset() PasswordReset
 }
 
 // SPMetadata is implemented by providers that publish SAML SP metadata.
@@ -101,6 +105,10 @@ type ProviderInfo struct {
 	Kind        string `json:"kind"`
 	DisplayName string `json:"display_name"`
 	StartURL    string `json:"start_url"`
+	// PasswordResetURL is where users of the provider reset their password
+	// (absolute; "" = nowhere): password_reset_url, or for OIDC the start
+	// URL with reset=1 (sso.ResetLink).
+	PasswordResetURL string `json:"password_reset_url,omitempty"`
 }
 
 type entry struct {

@@ -341,3 +341,47 @@ func TestVerifyLinkReturnTo(t *testing.T) {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
 }
+
+func TestSSOPasswordReset(t *testing.T) {
+	c := &capture{}
+	s := newSvc(c, "", nil)
+	email := "a@example.com"
+	u := &user.User{ID: "usr_1", Username: "alice", Email: &email}
+	ctx := context.Background()
+	s.SendSSOPasswordReset(ctx, u, "Example <ID>", "https://auth.example.com/v1/sso/example/start?reset=1")
+	s.SendSSOPasswordReset(ctx, u, "Corp SAML", "")
+	s.SendSSOPasswordReset(ctx, &user.User{ID: "usr_2", Username: "noemail"}, "Example ID", "https://id.example/reset")
+	s.Wait()
+	if len(c.msgs) != 2 {
+		t.Fatalf("sent %d emails (none without an address)", len(c.msgs))
+	}
+	m := c.bySubject("Reset your password at Example <ID>")
+	if m.To != email || m.Link != "https://auth.example.com/v1/sso/example/start?reset=1" {
+		t.Fatalf("%+v", m)
+	}
+	for _, want := range []string{"signs in with Example <ID>", "no " + site + " password", "Reset your password:\nhttps://auth.example.com/v1/sso/example/start?reset=1"} {
+		if !strings.Contains(m.Text, want) {
+			t.Errorf("text lacks %q:\n%s", want, m.Text)
+		}
+	}
+	if !strings.Contains(m.HTML, `href="https://auth.example.com/v1/sso/example/start?reset=1"`) || !strings.Contains(m.HTML, "Example &lt;ID&gt;") ||
+		strings.Contains(m.HTML, "Example <ID>") {
+		t.Error("HTML: button link or escaping")
+	}
+	// No link (SAML without password_reset_url): wording only, no button
+	// and no empty paragraph.
+	m = c.bySubject("Reset your password at Corp SAML")
+	if m.Link != "" || strings.Contains(m.Text, "Reset your password:") || !strings.Contains(m.Text, "reset your password at Corp SAML.") ||
+		strings.Contains(m.Text, "\n\n\n") || strings.Contains(m.HTML, `class="bx-btn`) {
+		t.Fatalf("no-link email:\n%s", m.Text)
+	}
+	// The wording can be overridden like any template, with {{provider}}.
+	sub, body := "{{provider}} manages your {{network}} password", "Go to {{provider}}: {{link}}"
+	s.SetConfig(&config.EmailConfig{Templates: map[string]config.EmailTemplate{config.EmailSSOPasswordReset: {Subject: &sub, Body: &body}}})
+	s.SendSSOPasswordReset(ctx, u, "Example ID", "https://id.example/reset")
+	s.Wait()
+	m = c.bySubject("Example ID manages")
+	if m.Subject != "Example ID manages your "+site+" password" || !strings.Contains(m.Text, "Go to Example ID: https://id.example/reset") {
+		t.Fatalf("override: %+v", m)
+	}
+}

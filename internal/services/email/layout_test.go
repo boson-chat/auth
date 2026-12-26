@@ -220,10 +220,14 @@ func TestButtonRule(t *testing.T) {
 	if len(bl) != 1 || bl[0].button || strings.Contains(string(bl[0].html), "<a") {
 		t.Fatalf("%+v", bl)
 	}
-	// No link at all: the paragraph stays (empty).
-	bl = bodyBlocks("{{link}}", Vars{}, "Go", "#123456")
-	if len(bl) != 1 || bl[0].button {
+	// No link at all (sso_password_reset for SAML without a reset URL):
+	// its paragraph is left out, here and in the text part.
+	bl = bodyBlocks("Hi\n\n{{link}}\n\nbye", Vars{}, "Go", "#123456")
+	if len(bl) != 1 || bl[0].button || strings.Count(string(bl[0].html), "<p ") != 2 {
 		t.Fatalf("%+v", bl)
+	}
+	if txt := textPart(template{button: "Go", prompt: "x"}, "Hi\n\n{{link}}\n\nbye", Vars{}, "", true); txt != "$ x\n\nHi\n\nbye\n" {
+		t.Fatalf("%q", txt)
 	}
 }
 

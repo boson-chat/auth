@@ -72,10 +72,13 @@ const (
 	EmailPasswordReset = "password_reset"
 	EmailAccountSetup  = "account_setup"
 	EmailInvite        = "invite"
+	// EmailSSOPasswordReset answers "forgot password" for an account that
+	// signs in through an identity provider: reset it there.
+	EmailSSOPasswordReset = "sso_password_reset"
 )
 
 // EmailTemplates lists the template names.
-var EmailTemplates = []string{EmailVerification, EmailPasswordReset, EmailAccountSetup, EmailInvite}
+var EmailTemplates = []string{EmailVerification, EmailPasswordReset, EmailAccountSetup, EmailInvite, EmailSSOPasswordReset}
 
 // Bounds of auth.email.
 const (

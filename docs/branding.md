@@ -45,6 +45,7 @@ auth:
       password_reset: { subject: "…", body: "…" }
       account_setup:  { subject: "…", body: "…" }
       invite:         { subject: "…", body: "…" }
+      sso_password_reset: { subject: "…", body: "…" }
     layout:                       # optional: your own MJML layout (raw MJML editing)
       mjml: emails/layout-5e6f.mjml   # MJML source, kept for re-editing (optional)
       html: emails/layout-5e6f.html   # compiled HTML: what auth renders
@@ -132,13 +133,20 @@ Anything else is 404.
 
 ## Emails
 
-Templates: `verification`, `password_reset`, `account_setup`, `invite`
-(auth itself sends no invite emails yet; the template exists for previews
-and tests, and for when it does).
+Templates: `verification`, `password_reset`, `account_setup`, `invite`,
+`sso_password_reset` (auth itself sends no invite emails yet; the template
+exists for previews and tests, and for when it does).
+`sso_password_reset` answers "forgot password" for an account without a
+password that signs in through an identity provider: it says to reset the
+password there ([sso.md](sso.md#password-reset)). It is always in the
+branded layout.
 
 Variables: `{{network}}` (network.name / SITE_NAME), `{{username}}`,
-`{{link}}`, `{{expires}}` ("24 hours"), `{{inviter}}`. Spaces inside the
+`{{link}}`, `{{expires}}` ("24 hours"), `{{inviter}}`, `{{provider}}` (the
+identity provider's display name, `sso_password_reset`). Spaces inside the
 braces are allowed (`{{ link }}`); anything else in braces stays as typed.
+In `sso_password_reset`, `{{link}}` is empty for a SAML provider without
+`password_reset_url`; a paragraph that is only `{{link}}` is then left out.
 
 The body is plain text: blank lines separate paragraphs, single line breaks
 are kept, `http(s)://` URLs become links (no other scheme is ever a link),
@@ -245,7 +253,7 @@ the HTML file) and the last good config stays.
 | Placeholder | Where | Filled with |
 |---|---|---|
 | `{{content}}` | layout only, exactly once, in body text | the body: paragraphs and the button, HTML auth builds from escaped text |
-| `{{subject}}` `{{network}}` `{{username}}` `{{inviter}}` `{{expires}}` `{{footer}}` `{{sender_name}}` | anywhere | text |
+| `{{subject}}` `{{network}}` `{{username}}` `{{inviter}}` `{{expires}}` `{{provider}}` `{{footer}}` `{{sender_name}}` | anywhere | text |
 | `{{link}}` | anywhere; a whole email must contain it | the action URL (http(s) only, else `#`) |
 | `{{logo_url}}` | anywhere | the email logo's URL (http(s); empty without a logo or with `logo: false`) |
 | `{{accent}}` | anywhere | the accent, always `#rrggbb` |
@@ -385,7 +393,7 @@ the server's reply) when SMTP rejects it. Rate-limited per admin (burst 5,
 then one per 6 minutes; 429 with `Retry-After`) and audited as
 `email_test_sent` (`meta: {template, to, outcome, logged_only}`).
 
-`GET /internal/email/default-mjml?part=layout|verification|password_reset|account_setup|invite`
+`GET /internal/email/default-mjml?part=layout|verification|password_reset|account_setup|invite|sso_password_reset`
 → `{"mjml": "<mjml lang=\"en\" dir=\"ltr\">…</mjml>"}`: Boson's default MJML
 source for the editor's "Reset to default". `layout` contains `{{content}}`
 once; a template's is a full MJML document (the same layout with the

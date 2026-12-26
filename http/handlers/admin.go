@@ -89,7 +89,7 @@ func (h *Handlers) adminGetUser(w nethttp.ResponseWriter, r *nethttp.Request) {
 		return
 	}
 	writeJSON(w, nethttp.StatusOK, map[string]any{
-		"user": toAdminUser(u), "identities": toIdentities(idents), "has_password": hasPW,
+		"user": toAdminUser(u), "identities": h.toIdentities(r, idents), "has_password": hasPW,
 		"roles": toRoleSummaries(a.Assigned()), "permissions": a.Permissions,
 	})
 }
